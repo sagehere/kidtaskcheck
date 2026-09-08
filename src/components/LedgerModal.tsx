@@ -44,7 +44,7 @@ function LedgerRowItem({ row }: { row: LedgerRow }) {
   );
 }
 
-export function LedgerModal({ title, rows, onClose }: { title: string; rows: LedgerRow[]; onClose: () => void }) {
+export function LedgerModal({ title, rows, onClose, historyIncomplete }: { historyIncomplete?: boolean; title: string; rows: LedgerRow[]; onClose: () => void }) {
   const [filter, setFilter] = useState<LedgerFilter>("all");
   const groups = useMemo(() => groupLedgerRows(rows, filter), [rows, filter]);
   const visibleCount = groups.reduce((count, group) => count + group.rows.length, 0);
@@ -58,6 +58,7 @@ export function LedgerModal({ title, rows, onClose }: { title: string; rows: Led
           <button className="secondary" onClick={onClose}>关闭</button>
         </div>
 
+        {historyIncomplete && <p className="muted">部分旧归档缺少收入分类明细，累计赚取仅统计可核实记录；现有余额和已解锁成就保持不变。</p>}
         <div className="ledger-filter-bar" role="tablist" aria-label="积分筛选">
           {LEDGER_FILTERS.map((item) => (
             <button

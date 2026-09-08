@@ -1,4 +1,5 @@
 import { DEFAULT_TIMEZONE_OFFSET_MINUTES, consecutiveDayStreak, consecutiveSameTaskStreak, daysWithoutEvents, inAchievementWindow, isWeekdayAllowed, localDateKey, nextPeriodReset, normalizeTaskSubmissionDeadline, normalizeWeekdays, periodKey, prerequisitePeriodKey, reportWindowRange, signedPoints, weekdayInTimezone } from "../../src/lib/domain.js";
+import { toDate, taskSubmissionDeadlineState } from "../../src/lib/domain.js";
 export const json = (data, init) => new Response(JSON.stringify(data), {
     ...init,
     headers: { "content-type": "application/json; charset=utf-8", ...(init?.headers || {}) }
@@ -17,14 +18,19 @@ export function oncePerDb(env, key, work) {
         tasks = new Map();
         onceByDb.set(env.DB, tasks);
     }
+    const owner = env.DB.transactionOwner?.();
     const existing = tasks.get(key);
-    if (existing) return existing;
-    const pending = Promise.resolve().then(work);
-    tasks.set(key, pending);
-    pending.catch(() => {
-        if (tasks.get(key) === pending) tasks.delete(key);
+    if (existing && (existing.complete || !owner || existing.owner === owner)) return existing.promise;
+    const entry = { owner, complete: false, promise: null };
+    const clear = () => { if (tasks.get(key) === entry) tasks.delete(key); };
+    entry.promise = Promise.resolve().then(work).then((value) => {
+        entry.complete = true;
+        env.DB.onRollback?.(clear);
+        return value;
     });
-    return pending;
+    tasks.set(key, entry);
+    entry.promise.catch(clear);
+    return entry.promise;
 }
 export const LOGIN_MAX_ATTEMPTS = 5;
 export const LOGIN_WINDOW_MS = 60000;
@@ -332,7 +338,7 @@ async function childDailyReviewSettings(env, childId) {
     return { enabled: !!child && Number(child.daily_review_enabled) !== 0, seconds: dailyReviewSeconds(child?.daily_review_seconds) };
 }
 function dailyReviewWindow(offsetMinutes, at = nowIso()) {
-    const local = new Date(new Date(at).getTime() + offsetMinutes * 60000);
+    const local = new Date(toDate(at).getTime() + offsetMinutes * 60000);
     const year = local.getUTCFullYear();
     const month = local.getUTCMonth();
     const day = local.getUTCDate();
@@ -395,7 +401,7 @@ WHERE recipient_type='child' AND recipient_id=? AND datetime(created_at)>=dateti
     return {
         reviewDate,
         presentedAt: review.presented_at,
-        acknowledgeAvailableAt: new Date(Date.parse(review.presented_at) + settings.seconds * 1000).toISOString(),
+        acknowledgeAvailableAt: new Date(toDate(review.presented_at).getTime() + settings.seconds * 1000).toISOString(),
         timezoneLabel: timezoneLabel(offsetMinutes),
         totals,
         items,
@@ -418,8 +424,8 @@ export async function acknowledgeChildDailyReview(env, childId, offsetMinutes, r
         return { status: "invalid" };
     if (current.review?.acknowledged_at)
         return { status: "acknowledged" };
-    if (Date.parse(current.review.presented_at) + settings.seconds * 1000 > Date.parse(at))
-        return { status: "countdown", acknowledgeAvailableAt: new Date(Date.parse(current.review.presented_at) + settings.seconds * 1000).toISOString() };
+    if (toDate(current.review.presented_at).getTime() + settings.seconds * 1000 > Date.parse(at))
+        return { status: "countdown", acknowledgeAvailableAt: new Date(toDate(current.review.presented_at).getTime() + settings.seconds * 1000).toISOString() };
     await env.DB.batch([
         env.DB.prepare("UPDATE child_daily_reviews SET acknowledged_at=? WHERE child_id=? AND review_date=? AND acknowledged_at IS NULL")
             .bind(at, childId, current.reviewDate),
@@ -501,9 +507,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         console.error("failed to write system error log:", error?.stack || error);
     }
 }
-export async function cleanupSystemErrorLogs(env, retentionDays = 92) {
+export async function cleanupSystemErrorLogs(env, retentionDays = 92, at = nowIso()) {
     await ensureSystemErrorLogs(env);
-    const cutoff = new Date(Date.now() - retentionDays * DAY_MS).toISOString();
+    const cutoff = new Date(toDate(at).getTime() - retentionDays * DAY_MS).toISOString();
     await env.DB.prepare("DELETE FROM system_error_logs WHERE created_at<?").bind(cutoff).run();
 }
 export function escapeHtml(value) {
@@ -749,8 +755,8 @@ function taskSetCycle(taskSet, at, timezoneOffsetMinutes) {
     if (!taskSet.recurrence_started_at) return null;
     const bounds = recurringCycleBounds(taskSetWindowType(taskSet), at, timezoneOffsetMinutes);
     if (!bounds) return null;
-    const started = new Date(taskSet.recurrence_started_at).toISOString();
-    const stopped = taskSet.recurrence_stopped_at ? new Date(taskSet.recurrence_stopped_at).toISOString() : null;
+    const started = toDate(taskSet.recurrence_started_at).toISOString();
+    const stopped = taskSet.recurrence_stopped_at ? toDate(taskSet.recurrence_stopped_at).toISOString() : null;
     const startAt = started > bounds.startAt ? started : bounds.startAt;
     const endAt = stopped && stopped < bounds.endAt ? stopped : bounds.endAt;
     return startAt < endAt ? { ...bounds, startAt, endAt, type: taskSetWindowType(taskSet) } : null;
@@ -813,7 +819,7 @@ function taskSetWindowRequirements(taskSet, members, timezoneOffsetMinutes) {
     return requirements;
 }
 function recurringTaskSetRequirements(taskSet, members, cycle, timezoneOffsetMinutes) {
-    const endKey = localDateKey(new Date(new Date(cycle.endAt).getTime() - 1), timezoneOffsetMinutes);
+    const endKey = localDateKey(new Date(toDate(cycle.endAt).getTime() - 1), timezoneOffsetMinutes);
     const startKey = localDateKey(cycle.startAt, timezoneOffsetMinutes);
     const requirements = new Map();
     for (let key = startKey; key && key <= endKey; key = addDateKey(key, 1)) {
@@ -823,7 +829,7 @@ function recurringTaskSetRequirements(taskSet, members, cycle, timezoneOffsetMin
             if (member.period === "once" || !normalizeWeekdays(member.enabled_weekdays).includes(weekday) || !normalizeWeekdays(taskSet.window_weekdays).includes(weekday)) continue;
             const periodKeyValue = periodKey(member.period, at, timezoneOffsetMinutes);
             const first = memberFirstEligibleDate(member, taskSet, periodKeyValue, timezoneOffsetMinutes);
-            if (first !== key || new Date(localMidnight(taskPeriodStartKey(member.period, periodKeyValue), timezoneOffsetMinutes)) < new Date(taskSet.recurrence_started_at)) continue;
+            if (first !== key || new Date(localMidnight(taskPeriodStartKey(member.period, periodKeyValue), timezoneOffsetMinutes)) < toDate(taskSet.recurrence_started_at)) continue;
             requirements.set(`${member.task_id}:${periodKeyValue}`, { key: `${member.task_id}:${periodKeyValue}`, taskId: member.task_id, periodKey: periodKeyValue, requiredCount: Number(member.is_required) ? Math.max(1, Number(member.required_count || 1)) : 1 });
         }
     }
@@ -983,7 +989,7 @@ ORDER BY s.reviewed_at, s.submitted_at, s.id LIMIT 1`).bind(taskSet.id, submissi
     return { settled: true, taskSet, settlementId, totalPoints, progress: await taskSetProgress(env, taskSet.id, submission.child_id) };
 }
 function taskSetCyclesToSettle(taskSet, at, timezoneOffsetMinutes) {
-    const now = new Date(at).toISOString();
+    const now = toDate(at).toISOString();
     if (taskSetWindowType(taskSet) === "custom") {
         const cycle = taskSetCycle(taskSet, at, timezoneOffsetMinutes);
         return cycle && now >= cycle.endAt ? [cycle] : [];
@@ -991,7 +997,7 @@ function taskSetCyclesToSettle(taskSet, at, timezoneOffsetMinutes) {
     if (!taskSet.recurrence_started_at) return [];
     const cycles = [];
     let cycle = taskSetCycle(taskSet, taskSet.recurrence_started_at, timezoneOffsetMinutes);
-    const stopped = taskSet.recurrence_stopped_at ? new Date(taskSet.recurrence_stopped_at).toISOString() : null;
+    const stopped = taskSet.recurrence_stopped_at ? toDate(taskSet.recurrence_stopped_at).toISOString() : null;
     while (cycle && cycle.startAt < now) {
         if (now >= cycle.endAt) cycles.push(cycle);
         if (cycle.endAt >= now || (stopped && cycle.endAt >= stopped)) break;
@@ -1001,6 +1007,9 @@ function taskSetCyclesToSettle(taskSet, at, timezoneOffsetMinutes) {
 }
 export async function settleTaskSetWindows(env, at = nowIso()) {
     await ensureTaskSetSchema(env);
+    return env.DB.transaction(() => settleTaskSetWindowsInner(env,at));
+}
+async function settleTaskSetWindowsInner(env,at) {
     const offset = await timezoneOffsetMinutes(env);
     const sets = (await env.DB.prepare("SELECT * FROM task_sets WHERE settlement_mode='window' AND deleted_at IS NULL AND (is_active=1 OR recurrence_stopped_at IS NOT NULL)").all()).results;
     const result = { settled: 0, awaitingDecision: 0, waitingReview: 0 };
@@ -1032,12 +1041,12 @@ export async function settleTaskSetWindows(env, at = nowIso()) {
                     if (!successful) return;
                     for (const row of approved) await env.DB.prepare("INSERT INTO task_set_settlement_items (settlement_id, submission_id, task_id, approved_points) VALUES (?, ?, ?, ?)").bind(settlementId, row.id, row.task_id, Number(row.approved_points || 0)).run();
                     const detail = approved.map((row) => `${row.title} ${Number(row.approved_points || 0)}分`).join("、");
-                    await env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key, note, actor_type, actor_id, actor_label_snapshot) VALUES (?, ?, ?, ?, 'task_set', ?, NULL, ?, 'system', '', '系统')").bind(id(), childId, taskSet.parent_id, totalPoints, settlementId, `任务集结算：${taskSet.title}（${detail}）`).run();
+                    await env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key, note, actor_type, actor_id, actor_label_snapshot, created_at) VALUES (?, ?, ?, ?, 'task_set', ?, NULL, ?, 'system', '', '系统', ?)").bind(id(), childId, taskSet.parent_id, totalPoints, settlementId, `任务集结算：${taskSet.title}（${detail}）`, at).run();
                 });
                 if (!created) continue;
                 if (successful) {
                     result.settled += 1;
-                    await recalcAchievements(env, taskSet.parent_id, childId);
+                    await recalcAchievements(env, taskSet.parent_id, childId, at);
                     await notify(env, { recipientType: "child", recipientId: childId, actorType: "system", actorId: null, title: "任务集已完成", body: `任务集「${taskSet.title}」已完成，获得 ${totalPoints} 积分。`, eventType: "task_set_completed", relatedType: "task_set_settlement", relatedId: settlementId, createdAt: at });
                 } else {
                     result.awaitingDecision += 1;
@@ -1166,7 +1175,7 @@ export function isRememberedSession(session) {
 
 export async function renewRememberedSession(env, session) {
     if (!isRememberedSession(session)) return false;
-    const remaining = Date.parse(session.expires_at) - Date.now();
+    const remaining = toDate(session.expires_at).getTime() - Date.now();
     if (remaining > (REMEMBER_SESSION_DAYS * 86400000) - REMEMBER_SESSION_RENEW_AFTER_MS) return false;
     await env.DB.prepare("UPDATE sessions SET expires_at=? WHERE token=?")
         .bind(sessionExpiresAt(true), session.token)
@@ -1281,69 +1290,76 @@ WHERE id=? AND freeze_status='frozen' AND revoked_at IS NULL`)
     }
     return { settled: rows.length };
 }
+export async function ensureRequiredSettlementProgress(env) {
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS task_required_settlement_progress (
+ task_id TEXT NOT NULL REFERENCES tasks(id), child_id TEXT NOT NULL REFERENCES children(id),
+ parent_id TEXT NOT NULL REFERENCES users(id), rule_updated_at TEXT NOT NULL,
+ next_period_at TEXT NOT NULL, PRIMARY KEY(task_id,child_id))`).run();
+}
 export async function settleRequiredTaskPenalties(env, at = nowIso(), onlyChildId) {
     await ensureRequiredTaskSchema(env);
     await ensureCriticismRemedySchema(env);
+    await ensureRequiredSettlementProgress(env);
     const offset = await timezoneOffsetMinutes(env);
-    const now = new Date(at);
-    const nowZoned = new Date(now.getTime() + offset * 60000);
-    const hour = nowZoned.getUTCHours();
-    const dayOfWeek = nowZoned.getUTCDay();
-    const dayOfMonth = nowZoned.getUTCDate();
-    const prevDay = new Date(nowZoned.getTime() - 86400000);
-    const prevWeek = new Date(nowZoned.getTime() - 7 * 86400000);
-    const prevMonth = new Date(nowZoned.getUTCFullYear(), nowZoned.getUTCMonth() - 1, 1);
-    const dailyKey = periodKey("daily", prevDay, 0);
-    const weeklyKey = periodKey("weekly", prevWeek, 0);
-    const monthlyKey = periodKey("monthly", prevMonth, 0);
-    const businessAt = new Date(Date.parse(dailyReviewWindow(offset, at).end) - 1).toISOString();
-    const shouldSettleDaily = hour >= 0;
-    const shouldSettleWeekly = dayOfWeek === 1 && hour >= 0;
-    const shouldSettleMonthly = dayOfMonth === 1 && hour >= 0;
-    if (!shouldSettleDaily && !shouldSettleWeekly && !shouldSettleMonthly)
-        return { settled: 0 };
-    const tasks = env.DB.prepare(`SELECT t.id, t.parent_id, t.period, t.required_count, t.required_penalty_points, t.required_remedy_enabled, t.required_remedy_condition, t.required_remedy_points, t.required_remedy_deadline_hours, t.title, t.created_at, t.updated_at,
-  ta.child_id
-FROM tasks t
-JOIN task_assignees ta ON ta.task_id=t.id
-WHERE t.is_required=1
-  AND t.required_count>0
-  AND t.is_active=1
-  AND t.deleted_at IS NULL${onlyChildId ? " AND ta.child_id=?" : ""}`);
-    if (onlyChildId)
-        tasks.bind(onlyChildId);
-    const taskRows = (await tasks.all()).results;
-    let settled = 0;
+    return env.DB.transaction(async () => {
+    const taskRows = (await env.DB.prepare(`SELECT t.*, ta.child_id,
+ p.rule_updated_at, p.next_period_at
+FROM tasks t JOIN task_assignees ta ON ta.task_id=t.id
+JOIN children c ON c.id=ta.child_id AND c.parent_id=t.parent_id
+JOIN users u ON u.id=t.parent_id
+LEFT JOIN task_required_settlement_progress p ON p.task_id=t.id AND p.child_id=c.id
+WHERE t.is_required=1 AND t.required_count>0 AND t.is_active=1 AND t.deleted_at IS NULL
+AND c.status='active' AND c.deleted_at IS NULL AND u.status='active' AND u.deleted_at IS NULL
+AND t.period IN ('daily','weekly','monthly')${onlyChildId ? " AND ta.child_id=?" : ""}`)
+        .bind(...(onlyChildId ? [onlyChildId] : [])).all()).results;
+    const candidates = [];
     for (const task of taskRows) {
-        let periodKeyValue = null;
-        if (task.period === "daily" && shouldSettleDaily)
-            periodKeyValue = dailyKey;
-        else if (task.period === "weekly" && shouldSettleWeekly)
-            periodKeyValue = weeklyKey;
-        else if (task.period === "monthly" && shouldSettleMonthly)
-            periodKeyValue = monthlyKey;
-        else
-            continue;
-        const activeFrom = task.updated_at || task.created_at;
-        const activeFromKey = periodKey(task.period, activeFrom, offset);
-        if (activeFrom && new Date(activeFrom).getTime() <= now.getTime() && activeFromKey > periodKeyValue)
-            continue;
+        const activeFrom = toDate(task.updated_at || task.created_at).toISOString();
+        const key = periodKey("daily", activeFrom, offset);
+        let cursor = task.rule_updated_at === activeFrom ? task.next_period_at : null;
+        if (!cursor) cursor = task.period === "daily"
+            ? new Date(Date.parse(key + "T00:00:00Z") - offset * 60000).toISOString()
+            : reportWindowRange(task.period, activeFrom, offset).start;
+        for (let count = 0; count < 201; count++) {
+            const end = nextPeriodReset(task.period, cursor, offset);
+            if (!end || end > at) break;
+            candidates.push({ task, cursor, end, activeFrom });
+            cursor = end;
+        }
+    }
+    candidates.sort((a, b) => a.end.localeCompare(b.end) || a.task.id.localeCompare(b.task.id) || a.task.child_id.localeCompare(b.task.child_id));
+    let settled = 0;
+    for (const { task, cursor, end, activeFrom } of candidates.slice(0, 200)) {
+        const periodKeyValue = periodKey(task.period, cursor, offset);
+        const businessAt = new Date(Date.parse(end) - 1).toISOString();
+        await env.DB.prepare(`INSERT INTO task_required_settlement_progress
+(task_id,child_id,parent_id,rule_updated_at,next_period_at) VALUES (?,?,?,?,?)
+ON CONFLICT(task_id,child_id) DO UPDATE SET rule_updated_at=excluded.rule_updated_at,next_period_at=excluded.next_period_at`)
+            .bind(task.id, task.child_id, task.parent_id, activeFrom, end).run();
+        // A requirement only applies if this period contained a permitted submission day.
+        let canSubmit = false;
+        for (let day = Math.max(Date.parse(cursor), Date.parse(activeFrom)); day < Date.parse(end);) {
+            const date = new Date(day).toISOString();
+            if (isWeekdayAllowed(task.enabled_weekdays, date, offset)
+                && !taskSubmissionDeadlineState(task.period, task.submission_deadline_json, date, offset).locked) { canSubmit = true; break; }
+            day = Date.parse(nextPeriodReset("daily", date, offset));
+        }
+        if (!canSubmit) continue;
+        await (async () => {
         const existing = await env.DB.prepare("SELECT id FROM task_required_penalties WHERE task_id=? AND child_id=? AND period_key=?")
             .bind(task.id, task.child_id, periodKeyValue).first();
         if (existing)
-            continue;
+            return;
         const childStatus = await env.DB.prepare("SELECT status FROM children WHERE id=? AND deleted_at IS NULL")
             .bind(task.child_id).first();
         if (!childStatus || childStatus.status !== "active")
-            continue;
-        const actualCount = (await env.DB.prepare(`SELECT COUNT(*) as cnt FROM task_submissions
-WHERE task_id=? AND child_id=? AND period_key=? AND status='approved'`)
-            .bind(task.id, task.child_id, periodKeyValue).first())?.cnt || 0;
+            return;
+        const actualCount = await completedTaskCount(env, task.child_id, task.id, periodKeyValue);
         if (Number(actualCount) >= Number(task.required_count))
-            continue;
+            return;
         const penaltyPoints = Math.abs(Number(task.required_penalty_points || 0));
         if (penaltyPoints <= 0)
-            continue;
+            return;
         const currentBalance = await balance(env, task.child_id);
         const actualPenalty = Math.min(penaltyPoints, currentBalance);
         if (actualPenalty <= 0) {
@@ -1352,13 +1368,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`)
                 .bind(id(), task.id, task.child_id, task.parent_id, periodKeyValue, task.required_count, actualCount, businessAt)
                 .run();
             settled++;
-            continue;
+            return;
         }
         const ledgerId = id();
         const remediable = Number(task.required_remedy_enabled || 0) === 1;
         const remedyPoints = remediable ? Math.min(actualPenalty, Math.max(0, Number(task.required_remedy_points || 0))) : 0;
         const remedyDeadlineHours = remediable ? Math.max(1, Number(task.required_remedy_deadline_hours || 24)) : 0;
-        const remedyDeadlineAt = remediable ? new Date(new Date(at).getTime() + remedyDeadlineHours * 3600000).toISOString() : null;
+        const remedyDeadlineAt = remediable ? new Date(toDate(at).getTime() + remedyDeadlineHours * 3600000).toISOString() : null;
         await env.DB.prepare(`INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key, note, effective_amount, frozen_amount, freeze_status, remedy_condition, remedy_points, remedy_deadline_at, created_at)
 VALUES (?, ?, ?, ?, 'task_required_penalty', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             .bind(ledgerId, task.child_id, task.parent_id, remediable ? 0 : -actualPenalty, task.id, periodKeyValue, `必做任务未达标扣分`, remediable ? 0 : -actualPenalty, remediable ? actualPenalty : 0, remediable ? "frozen" : "", remediable ? String(task.required_remedy_condition || "").trim() : "", remedyPoints, remedyDeadlineAt, businessAt)
@@ -1379,10 +1395,12 @@ VALUES (?, ?, ?, ?, 'task_required_penalty', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             .bind(id(), task.id, task.child_id, task.parent_id, periodKeyValue, task.required_count, actualCount, actualPenalty, businessAt)
             .run();
-        await recalcAchievements(env, task.parent_id, task.child_id);
+        await recalcAchievements(env, task.parent_id, task.child_id, at);
         settled++;
+        })();
     }
-    return { settled };
+    return { settled, processed: Math.min(200, candidates.length), hasMore: candidates.length > 200 };
+    });
 }
 export async function activeRemedyCriticisms(env, childId, offset, at = nowIso()) {
     return activeRemedyItems(env, childId, offset, "criticism", at);
@@ -1419,7 +1437,7 @@ ORDER BY pl.remedy_deadline_at ASC`).bind(...childIds, at).all()).results;
         remedyPoints: Number(row.remedy_points || 0),
         remedyDeadlineAt: row.remedy_deadline_at,
         localRemedyDeadlineAt: localTimeText(row.remedy_deadline_at, offset),
-        remainingMs: Math.max(0, Date.parse(row.remedy_deadline_at) - nowMs),
+        remainingMs: Math.max(0, toDate(row.remedy_deadline_at).getTime() - nowMs),
         createdAt: row.created_at,
         localCreatedAt: localTimeText(row.created_at, offset)
     }));
@@ -1447,111 +1465,134 @@ ORDER BY pl.remedy_deadline_at ASC`).bind(childId, sourceType, at).all()).result
         remedyPoints: Number(row.remedy_points || 0),
         remedyDeadlineAt: row.remedy_deadline_at,
         localRemedyDeadlineAt: localTimeText(row.remedy_deadline_at, offset),
-        remainingMs: Math.max(0, Date.parse(row.remedy_deadline_at) - nowMs),
+        remainingMs: Math.max(0, toDate(row.remedy_deadline_at).getTime() - nowMs),
         createdAt: row.created_at,
         localCreatedAt: localTimeText(row.created_at, offset)
     }));
 }
 export async function cleanupShortRetention(env, cutoffIso) {
+    return env.DB.transaction(async () => {
+    let refundedCount=0, recalledCount=0;
     const refunded = (await env.DB.prepare("SELECT id FROM reward_redemptions WHERE refunded_at IS NOT NULL AND retention_until IS NOT NULL AND retention_until<=?").bind(cutoffIso).all()).results.map((row) => row.id);
     for (const redemptionId of refunded) {
+        const pair = await env.DB.prepare("SELECT COUNT(*) count,SUM(amount) net FROM point_ledger WHERE source_id=? AND source_type IN ('reward','reward_refund')").bind(redemptionId).first();
+        if (Number(pair.count)!==2 || Number(pair.net)!==0) continue;
         await env.DB.prepare("DELETE FROM notifications WHERE related_type='reward_redemption' AND related_id=?").bind(redemptionId).run();
         await env.DB.prepare("DELETE FROM point_ledger WHERE source_id=? AND source_type IN ('reward','reward_refund')").bind(redemptionId).run();
         await env.DB.prepare("DELETE FROM reward_redemptions WHERE id=?").bind(redemptionId).run();
+        refundedCount++;
     }
     const recalled = (await env.DB.prepare("SELECT id, revoke_ledger_id FROM point_ledger WHERE revoked_at IS NOT NULL AND retention_until IS NOT NULL AND retention_until<=?").bind(cutoffIso).all()).results;
     for (const row of recalled) {
+        const pair = await env.DB.prepare("SELECT COUNT(*) count,SUM(amount) net FROM point_ledger WHERE id IN (?,?)").bind(row.id,row.revoke_ledger_id || '').first();
+        if (Number(pair.count)!==2 || Number(pair.net)!==0) continue;
         await env.DB.prepare("DELETE FROM notifications WHERE related_type='point_ledger' AND related_id IN (?, ?)").bind(row.id, row.revoke_ledger_id || "").run();
         await env.DB.prepare("DELETE FROM point_ledger WHERE id IN (?, ?)").bind(row.id, row.revoke_ledger_id || "").run();
+        recalledCount++;
     }
-    return { refundedRedemptions: refunded.length, recalledLedgerEntries: recalled.length };
+    return { refundedRedemptions: refundedCount, recalledLedgerEntries: recalledCount };
+    });
 }
-export async function archiveOldActivity(env, cutoffIso, timezoneOffsetMinutes = 480) {
-    const rows = (await env.DB.prepare("SELECT child_id, parent_id, created_at, amount FROM point_ledger WHERE created_at<? AND source_type!='activity_archive'")
-        .bind(cutoffIso).all()).results;
-    const localMonth = (iso) => {
-        const d = new Date(new Date(iso).getTime() + timezoneOffsetMinutes * 60000);
-        return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-    };
-    const groupsMap = new Map();
-    for (const row of rows) {
-        const mk = localMonth(row.created_at);
-        const key = `${row.child_id}:${row.parent_id}:${mk}`;
-        const existing = groupsMap.get(key) || { child_id: row.child_id, parent_id: row.parent_id, month_key: mk, net_points: 0 };
-        existing.net_points += Number(row.amount || 0);
-        groupsMap.set(key, existing);
-    }
-    const groups = [...groupsMap.values()];
-    for (const group of groups) {
-        const archiveId = `archive:${group.child_id}:${group.month_key}`;
-        const monthStart = `${group.month_key}-01T00:00:00.000Z`;
-        const nextMonth = Number(group.month_key.slice(5, 7)) + 1;
-        const monthEnd = nextMonth > 12
-            ? new Date(Date.UTC(Number(group.month_key.slice(0, 4)) + 1, 0, 1)).toISOString()
-            : new Date(Date.UTC(Number(group.month_key.slice(0, 4)), nextMonth - 1, 1)).toISOString();
-        const [tasksApproved, tasksRejected, rewardsRequested, rewardsRedeemed, rewardsCancelled, praiseCount, criticismCount, achievementsUnlocked] = await Promise.all([
-            env.DB.prepare("SELECT COUNT(*) v FROM task_submissions WHERE child_id=? AND status='approved' AND submitted_at>=? AND submitted_at<?").bind(group.child_id, monthStart, monthEnd).first(),
-            env.DB.prepare("SELECT COUNT(*) v FROM task_submissions WHERE child_id=? AND status='rejected' AND submitted_at>=? AND submitted_at<?").bind(group.child_id, monthStart, monthEnd).first(),
-            env.DB.prepare("SELECT COUNT(*) v FROM reward_redemptions WHERE child_id=? AND requested_at>=? AND requested_at<?").bind(group.child_id, monthStart, monthEnd).first(),
-            env.DB.prepare("SELECT COUNT(*) v FROM reward_redemptions WHERE child_id=? AND status='redeemed' AND redeemed_at>=? AND redeemed_at<?").bind(group.child_id, monthStart, monthEnd).first(),
-            env.DB.prepare("SELECT COUNT(*) v FROM reward_redemptions WHERE child_id=? AND status='cancelled' AND cancelled_at>=? AND cancelled_at<?").bind(group.child_id, monthStart, monthEnd).first(),
-            env.DB.prepare("SELECT COUNT(*) v FROM point_ledger WHERE child_id=? AND source_type='praise' AND revoked_at IS NULL AND created_at>=? AND created_at<?").bind(group.child_id, monthStart, monthEnd).first(),
-            env.DB.prepare("SELECT COUNT(*) v FROM point_ledger WHERE child_id=? AND source_type='criticism' AND revoked_at IS NULL AND created_at>=? AND created_at<?").bind(group.child_id, monthStart, monthEnd).first(),
-            env.DB.prepare("SELECT COUNT(*) v FROM child_achievements WHERE child_id=? AND unlocked_at>=? AND unlocked_at<?").bind(group.child_id, monthStart, monthEnd).first()
-        ]);
-        await env.DB.prepare(`INSERT INTO activity_archives (
-  id, parent_id, child_id, month_key, net_points, tasks_approved, tasks_rejected,
-  rewards_requested, rewards_redeemed, rewards_cancelled, praise_count, criticism_count, achievements_unlocked, archived_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(parent_id, child_id, month_key) DO UPDATE SET
-  net_points=activity_archives.net_points + excluded.net_points,
-  tasks_approved=activity_archives.tasks_approved + excluded.tasks_approved,
-  tasks_rejected=activity_archives.tasks_rejected + excluded.tasks_rejected,
-  rewards_requested=activity_archives.rewards_requested + excluded.rewards_requested,
-  rewards_redeemed=activity_archives.rewards_redeemed + excluded.rewards_redeemed,
-  rewards_cancelled=activity_archives.rewards_cancelled + excluded.rewards_cancelled,
-  praise_count=activity_archives.praise_count + excluded.praise_count,
-  criticism_count=activity_archives.criticism_count + excluded.criticism_count,
-  achievements_unlocked=activity_archives.achievements_unlocked + excluded.achievements_unlocked,
-  archived_at=excluded.archived_at`)
-            .bind(archiveId, group.parent_id, group.child_id, group.month_key, Number(group.net_points || 0), Number(tasksApproved?.v || 0), Number(tasksRejected?.v || 0), Number(rewardsRequested?.v || 0), Number(rewardsRedeemed?.v || 0), Number(rewardsCancelled?.v || 0), Number(praiseCount?.v || 0), Number(criticismCount?.v || 0), Number(achievementsUnlocked?.v || 0), nowIso())
-            .run();
-        const ledger = await env.DB.prepare("SELECT id FROM point_ledger WHERE source_type='activity_archive' AND source_id=?").bind(archiveId).first();
-        if (ledger && Number(group.net_points || 0) !== 0) {
-            await env.DB.prepare("UPDATE point_ledger SET amount=amount + ? WHERE id=?")
-                .bind(Number(group.net_points || 0), ledger.id)
-                .run();
-        } else if (!ledger && Number(group.net_points || 0) !== 0) {
-            await env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key, note, created_at) VALUES (?, ?, ?, ?, 'activity_archive', ?, ?, ?, ?)")
-                .bind(id(), group.child_id, group.parent_id, Number(group.net_points || 0), archiveId, group.month_key, "Monthly activity archive", monthEnd)
-                .run();
-        }
-    }
-    const ledgerDelete = await env.DB.prepare("DELETE FROM point_ledger WHERE created_at<? AND source_type!='activity_archive'").bind(cutoffIso).run();
+export function ensureArchiveFacts(env) {
+    return oncePerDb(env, "archive-facts", async () => {
+        await ensureRetentionSchema(env);
+        await ensureColumn(env, "activity_archives", "earned_points", "earned_points INTEGER NOT NULL DEFAULT 0");
+        await ensureColumn(env, "activity_archives", "history_complete", "history_complete INTEGER NOT NULL DEFAULT 0");
+        await env.DB.prepare(`CREATE TABLE IF NOT EXISTS activity_archive_facts (
+ event_type TEXT NOT NULL,event_id TEXT NOT NULL,parent_id TEXT NOT NULL REFERENCES users(id),
+ child_id TEXT NOT NULL REFERENCES children(id),event_at TEXT NOT NULL,data_json TEXT NOT NULL,
+ PRIMARY KEY(event_type,event_id))`).run();
+        await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_archive_facts_child ON activity_archive_facts(parent_id,child_id,event_type,event_at)").run();
+    });
+}
+export async function historicalActivityIncomplete(env, parentId, childId) {
+    await ensureArchiveFacts(env);
+    return !!(await env.DB.prepare("SELECT 1 FROM activity_archives WHERE parent_id=? AND child_id=? AND history_complete=0 LIMIT 1").bind(parentId,childId).first());
+}
+async function archivedFacts(env, parentId, childId, type) {
+    await ensureArchiveFacts(env);
+    return (await env.DB.prepare("SELECT data_json FROM activity_archive_facts WHERE parent_id=? AND child_id=? AND event_type=?")
+        .bind(parentId,childId,type).all()).results.map((row) => JSON.parse(row.data_json));
+}
+export async function archiveOldActivity(env, cutoffIso, timezoneOffsetMinutes = 480, at = nowIso()) {
+    await ensureArchiveFacts(env);
     await ensureTaskSetSchema(env);
-    const submissionDelete = await env.DB.prepare(`DELETE FROM task_submissions
-WHERE submitted_at<? AND status!='pending' AND (task_set_id IS NULL OR EXISTS (
-  SELECT 1 FROM task_set_settlement_items i WHERE i.submission_id=task_submissions.id
-))`).bind(cutoffIso).run();
-    const redemptionDelete = await env.DB.prepare("DELETE FROM reward_redemptions WHERE requested_at<? AND status!='pending'").bind(cutoffIso).run();
-    const notificationDelete = await env.DB.prepare("DELETE FROM notifications WHERE created_at<? AND read_at IS NOT NULL").bind(cutoffIso).run();
-    return {
-        archiveGroups: groups.length,
-        archivedLedgerEntries: rows.length,
-        deletedLedgerEntries: ledgerDelete?.meta?.changes || 0,
-        deletedSubmissions: submissionDelete?.meta?.changes || 0,
-        deletedRedemptions: redemptionDelete?.meta?.changes || 0,
-        deletedNotifications: notificationDelete?.meta?.changes || 0
-    };
+    await ensureRedemptionAmountSchema(env);
+    return env.DB.transaction(async () => {
+        // Keep records whose state can still change. Exact deleted IDs are the batch watermark.
+        const ledger = (await env.DB.prepare(`SELECT pl.* FROM point_ledger pl
+WHERE datetime(pl.created_at)<datetime(?) AND pl.source_type!='activity_archive'
+AND COALESCE(pl.freeze_status,'')!='frozen' AND pl.revoked_at IS NULL AND pl.revoke_ledger_id IS NULL
+AND pl.source_type NOT IN ('praise','criticism','feedback_recall')
+AND NOT EXISTS (SELECT 1 FROM point_ledger related WHERE related.revoke_ledger_id=pl.id)
+AND NOT EXISTS (SELECT 1 FROM reward_redemptions rr WHERE rr.id=pl.source_id AND rr.parent_id=pl.parent_id AND pl.source_type IN ('reward','reward_refund','reward_cancel') AND (rr.status IN ('pending','redeemed') OR rr.refunded_at IS NOT NULL))
+AND NOT EXISTS (SELECT 1 FROM task_submissions ts WHERE ts.task_id=pl.source_id AND ts.child_id=pl.child_id AND ts.parent_id=pl.parent_id AND ts.period_key=pl.period_key AND ts.status='pending' AND pl.source_type='task_required_penalty')
+ORDER BY datetime(pl.created_at),pl.id LIMIT 500`).bind(cutoffIso).all()).results;
+        const submissions = (await env.DB.prepare(`SELECT s.*,t.category_id FROM task_submissions s JOIN tasks t ON t.id=s.task_id
+WHERE datetime(s.submitted_at)<datetime(?) AND s.status!='pending' AND t.period!='once'
+AND NOT EXISTS (SELECT 1 FROM task_submissions pending WHERE pending.task_id=s.task_id AND pending.child_id=s.child_id AND pending.parent_id=s.parent_id AND pending.period_key=s.period_key AND pending.status='pending')
+AND s.task_set_id IS NULL
+ORDER BY datetime(s.submitted_at),s.id LIMIT 500`).bind(cutoffIso).all()).results;
+        const redemptions = (await env.DB.prepare(`SELECT rr.* FROM reward_redemptions rr
+WHERE datetime(rr.requested_at)<datetime(?) AND rr.status='cancelled'
+AND NOT EXISTS (SELECT 1 FROM point_ledger pl WHERE pl.source_id=rr.id AND pl.parent_id=rr.parent_id)
+ORDER BY datetime(rr.requested_at),rr.id LIMIT 500`).bind(cutoffIso).all()).results;
+        const groups = new Map();
+        const groupFor = (row, at) => {
+            const month = periodKey("monthly", at, timezoneOffsetMinutes);
+            const key = row.parent_id + ":" + row.child_id + ":" + month;
+            if (!groups.has(key)) groups.set(key, { parentId:row.parent_id,childId:row.child_id,month,net:0,earned:0,approved:0,rejected:0,requested:0,cancelled:0 });
+            return groups.get(key);
+        };
+        const fact = async (type, row, at, data) => env.DB.prepare("INSERT INTO activity_archive_facts (event_type,event_id,parent_id,child_id,event_at,data_json) VALUES (?,?,?,?,?,?)")
+            .bind(type,row.id,row.parent_id,row.child_id,toDate(at).toISOString(),JSON.stringify(data)).run();
+        for (const row of ledger) {
+            const group = groupFor(row,row.created_at);
+            group.net += Number(row.amount);
+            if (['task','task_set'].includes(row.source_type) && Number(row.amount)>0) {
+                group.earned += Number(row.amount);
+                await fact('earned',row,row.created_at,{ amount:row.amount,created_at:toDate(row.created_at).toISOString() });
+            }
+        }
+        for (const row of submissions) {
+            const group = groupFor(row,row.submitted_at);
+            group[row.status === 'approved' ? 'approved' : 'rejected']++;
+            if (row.status === 'approved') await fact('task',row,row.submitted_at,{ task_id:row.task_id,category_id:row.category_id,submitted_at:toDate(row.submitted_at).toISOString(),period_key:row.period_key });
+        }
+        for (const row of redemptions) {
+            const group = groupFor(row,row.requested_at); group.requested++; group.cancelled++;
+        }
+        for (const group of groups.values()) {
+            const archiveId = `archive:${group.childId}:${group.month}`;
+            const end = reportWindowRange('monthly',new Date(Date.parse(group.month+'-01T00:00:00Z')-timezoneOffsetMinutes*60000),timezoneOffsetMinutes).end;
+            await env.DB.prepare(`INSERT INTO activity_archives (id,parent_id,child_id,month_key,net_points,earned_points,history_complete,tasks_approved,tasks_rejected,rewards_requested,rewards_cancelled,archived_at)
+VALUES (?,?,?,?,?,?,1,?,?,?,?,?) ON CONFLICT(parent_id,child_id,month_key) DO UPDATE SET
+net_points=activity_archives.net_points+excluded.net_points,earned_points=activity_archives.earned_points+excluded.earned_points,
+tasks_approved=activity_archives.tasks_approved+excluded.tasks_approved,tasks_rejected=activity_archives.tasks_rejected+excluded.tasks_rejected,
+rewards_requested=activity_archives.rewards_requested+excluded.rewards_requested,rewards_cancelled=activity_archives.rewards_cancelled+excluded.rewards_cancelled,archived_at=excluded.archived_at`)
+                .bind(archiveId,group.parentId,group.childId,group.month,group.net,group.earned,group.approved,group.rejected,group.requested,group.cancelled,at).run();
+            const previous = await env.DB.prepare("SELECT id FROM point_ledger WHERE source_type='activity_archive' AND source_id=? AND parent_id=? AND child_id=?").bind(archiveId,group.parentId,group.childId).first();
+            if (previous) await env.DB.prepare("UPDATE point_ledger SET amount=amount+? WHERE id=?").bind(group.net,previous.id).run();
+            else if (group.net) await env.DB.prepare("INSERT INTO point_ledger (id,child_id,parent_id,amount,source_type,source_id,period_key,note,created_at) VALUES (?,?,?,?,'activity_archive',?,?,?,?)")
+                .bind(id(),group.childId,group.parentId,group.net,archiveId,group.month,"Monthly activity archive",end).run();
+        }
+        for (const [table, rows] of [['point_ledger',ledger],['task_submissions',submissions],['reward_redemptions',redemptions]]) {
+            for (const row of rows) await env.DB.prepare(`DELETE FROM ${table} WHERE id=? AND parent_id=? AND child_id=?`).bind(row.id,row.parent_id,row.child_id).run();
+        }
+        const notifications = await env.DB.prepare("DELETE FROM notifications WHERE datetime(created_at)<datetime(?) AND read_at IS NOT NULL").bind(cutoffIso).run();
+        return { archiveGroups:groups.size,archivedLedgerEntries:ledger.length,deletedLedgerEntries:ledger.length,deletedSubmissions:submissions.length,deletedRedemptions:redemptions.length,deletedNotifications:notifications.meta.changes };
+    });
 }
-export async function hardDeleteSoftDeleted(env, cutoffIso) {
-    const expiredSessions = await env.DB.prepare("DELETE FROM sessions WHERE expires_at<?").bind(nowIso()).run();
+export async function hardDeleteSoftDeleted(env, cutoffIso, at = nowIso()) {
+    await ensureRequiredSettlementProgress(env);
+    const expiredSessions = await env.DB.prepare("DELETE FROM sessions WHERE expires_at<?").bind(at).run();
     const taskCandidateSql = `SELECT id FROM tasks
 WHERE deleted_at IS NOT NULL AND deleted_at<?
   AND NOT EXISTS (SELECT 1 FROM task_submissions WHERE task_id=tasks.id)
   AND NOT EXISTS (SELECT 1 FROM reward_prerequisites WHERE task_id=tasks.id)
   AND NOT EXISTS (SELECT 1 FROM achievements WHERE target_task_id=tasks.id)
   AND NOT EXISTS (SELECT 1 FROM task_required_penalties WHERE task_id=tasks.id)
+  AND NOT EXISTS (SELECT 1 FROM task_required_settlement_progress WHERE task_id=tasks.id)
   AND NOT EXISTS (SELECT 1 FROM child_schedule_items WHERE task_id=tasks.id)`;
     const taskAssignees = await env.DB.prepare(`DELETE FROM task_assignees WHERE task_id IN (${taskCandidateSql})`).bind(cutoffIso).run();
     const tasks = await env.DB.prepare(`DELETE FROM tasks WHERE id IN (${taskCandidateSql})`).bind(cutoffIso).run();
@@ -1689,28 +1730,28 @@ export async function getMaintenanceStats(env) {
         }
     };
 }
-export async function maybeRunMaintenance(env) {
+export async function maybeRunMaintenance(env, at = nowIso(), settleRequired = true) {
     await ensureRetentionSchema(env);
     await ensureReportWindowIndexes(env);
     const last = await env.DB.prepare("SELECT value FROM system_settings WHERE key='cleanup_last_run_at'").first();
-    const now = nowIso();
-    if (last?.value && Date.parse(now) - Date.parse(last.value) < DAY_MS)
+    const now = at;
+    if (last?.value && Date.parse(now) - toDate(last.value).getTime() < DAY_MS)
         return;
     const detailDays = await settingNumber(env, "detail_retention_days", 365);
     const shortDays = await settingNumber(env, "short_record_retention_days", 7);
     const aiJobDays = await settingNumber(env, "ai_job_retention_days", DEFAULT_AI_JOB_RETENTION_DAYS);
-    const detailCutoff = new Date(Date.now() - detailDays * DAY_MS).toISOString();
-    const shortCutoff = new Date(Date.now() - shortDays * DAY_MS).toISOString();
-    const aiJobCutoff = new Date(Date.now() - aiJobDays * DAY_MS).toISOString();
+    const detailCutoff = new Date(Date.parse(at) - detailDays * DAY_MS).toISOString();
+    const shortCutoff = new Date(Date.parse(at) - shortDays * DAY_MS).toISOString();
+    const aiJobCutoff = new Date(Date.parse(at) - aiJobDays * DAY_MS).toISOString();
     try {
         const shortRetention = await cleanupShortRetention(env, shortCutoff);
         const expiredCriticisms = await settleExpiredCriticismFreezes(env, now);
-        const requiredPenalties = await settleRequiredTaskPenalties(env, now);
+        const requiredPenalties = settleRequired ? await settleRequiredTaskPenalties(env, now) : { settled: 0 };
         const offset = await timezoneOffsetMinutes(env);
-        const activityArchive = await archiveOldActivity(env, detailCutoff, offset);
-        const softDeleted = await hardDeleteSoftDeleted(env, detailCutoff);
+        const activityArchive = await archiveOldActivity(env, detailCutoff, offset, at);
+        const softDeleted = await hardDeleteSoftDeleted(env, detailCutoff, at);
         const aiJobHistory = await cleanupAiJobHistory(env, aiJobCutoff);
-        await cleanupSystemErrorLogs(env);
+        await cleanupSystemErrorLogs(env,92,at);
         const stats = {
             ranAt: now,
             retentionDays: { detail: detailDays, shortRecord: shortDays, aiJob: aiJobDays },
@@ -1735,7 +1776,7 @@ export async function maybeRunMaintenance(env) {
         throw error;
     }
 }
-export async function bootstrap(env) {
+export async function bootstrap(env, at = nowIso(), maintenance = true) {
     return oncePerDb(env, "bootstrap", async () => {
         await ensureSystemSettings(env);
         await ensureSystemErrorLogs(env);
@@ -1743,7 +1784,7 @@ export async function bootstrap(env) {
         await ensureChildScheduleSchema(env);
         await ensureChildTaskWallOrderSchema(env);
         await ensureChildDailyReviewSchema(env);
-        await maybeRunMaintenance(env);
+        if (maintenance) await maybeRunMaintenance(env, at);
     });
 }
 async function ensureRewardOnceSchemaNow(env) {
@@ -1817,6 +1858,49 @@ FROM reward_redemptions_backup`).run();
 export function ensureRewardOnceSchema(env) {
     return oncePerDb(env, "reward-once-schema", () => ensureRewardOnceSchemaNow(env));
 }
+export async function ensureRedemptionAmountSchema(env) {
+    return oncePerDb(env, "redemption-amount", async () => {
+        await ensureColumn(env, "reward_redemptions", "charged_points", "charged_points INTEGER");
+        await env.DB.prepare(`UPDATE reward_redemptions SET charged_points=(
+SELECT -SUM(amount) FROM point_ledger WHERE source_type='reward' AND source_id=reward_redemptions.id
+AND parent_id=reward_redemptions.parent_id AND child_id=reward_redemptions.child_id)
+WHERE charged_points IS NULL`).run();
+    });
+}
+export async function redemptionChargedPoints(env, redemption) {
+    await ensureRedemptionAmountSchema(env);
+    const row = await env.DB.prepare(`SELECT charged_points FROM reward_redemptions WHERE id=? AND parent_id=? AND child_id=?`)
+        .bind(redemption.id, redemption.parent_id, redemption.child_id).first();
+    if (row?.charged_points !== null && row?.charged_points !== undefined) return Number(row.charged_points);
+    const debit = await env.DB.prepare("SELECT -SUM(amount) points FROM point_ledger WHERE source_type='reward' AND source_id=? AND parent_id=? AND child_id=?")
+        .bind(redemption.id, redemption.parent_id, redemption.child_id).first();
+    if (debit?.points === null || debit?.points === undefined)
+        throw fail("HISTORICAL_AMOUNT_UNAVAILABLE", "原兑换扣分明细已缺失，无法核实退款金额", 409);
+    await env.DB.prepare("UPDATE reward_redemptions SET charged_points=? WHERE id=? AND parent_id=?")
+        .bind(debit.points, redemption.id, redemption.parent_id).run();
+    return Number(debit.points);
+}
+export async function reverseRequiredPenalty(env, sub, audit) {
+    const penalty = await env.DB.prepare(`SELECT p.* FROM task_required_penalties p
+WHERE task_id=? AND child_id=? AND parent_id=? AND period_key=? AND penalty_points>0
+AND (SELECT COUNT(*) FROM task_submissions s WHERE s.task_id=p.task_id AND s.child_id=p.child_id
+ AND s.parent_id=p.parent_id AND s.period_key=p.period_key AND s.status='approved')>=p.required_count`)
+        .bind(sub.task_id, sub.child_id, sub.parent_id, sub.period_key).first();
+    if (!penalty) return;
+    const rows = (await env.DB.prepare(`SELECT * FROM point_ledger WHERE source_type='task_required_penalty'
+AND source_id=? AND child_id=? AND parent_id=? AND period_key=?`)
+        .bind(sub.task_id, sub.child_id, sub.parent_id, sub.period_key).all()).results;
+    // Never reconstruct a historical debit from the nominal penalty.
+    if (!rows.length) return;
+    const remaining = Math.max(0, -rows.reduce((sum, row) => sum + Number(row.amount || 0), 0));
+    await env.DB.prepare(`UPDATE point_ledger SET frozen_amount=0, freeze_status='settled', settled_at=?
+WHERE source_type='task_required_penalty' AND source_id=? AND child_id=? AND parent_id=? AND period_key=? AND freeze_status='frozen'`)
+        .bind(nowIso(), sub.task_id, sub.child_id, sub.parent_id, sub.period_key).run();
+    if (remaining > 0) await env.DB.prepare(`INSERT INTO point_ledger
+(id,child_id,parent_id,amount,source_type,source_id,period_key,note,actor_type,actor_id,actor_label_snapshot)
+VALUES (?,?,?,?,'task_required_penalty',?,?,'跨周期审核通过，退回剩余必做扣分',?,?,?)`)
+        .bind(id(), sub.child_id, sub.parent_id, remaining, sub.task_id, sub.period_key, audit.type, audit.id, audit.label).run();
+}
 export async function actorFromRequest(request, env) {
     const token = cookie(request, "session");
     if (!token)
@@ -1825,7 +1909,7 @@ export async function actorFromRequest(request, env) {
     if (!session)
         return null;
     if (session.actor_type === "child") {
-        const child = await env.DB.prepare("SELECT id, parent_id, username, display_name FROM children WHERE id=? AND status='active' AND deleted_at IS NULL")
+        const child = await env.DB.prepare("SELECT c.id, c.parent_id, c.username, c.display_name FROM children c JOIN users p ON p.id=c.parent_id WHERE c.id=? AND c.status='active' AND c.deleted_at IS NULL AND p.status='active' AND p.deleted_at IS NULL")
             .bind(session.actor_id)
             .first();
         return child
@@ -1886,6 +1970,11 @@ export async function childIdsForParent(env, parentId) {
     const rows = await env.DB.prepare("SELECT id FROM children WHERE parent_id=? AND deleted_at IS NULL").bind(parentId).all();
     return rows.results.map((row) => row.id);
 }
+export async function activeAiChild(env, parentId, childId) {
+    return env.DB.prepare(`SELECT c.* FROM children c JOIN users p ON p.id=c.parent_id
+WHERE c.id=? AND c.parent_id=? AND c.status='active' AND c.deleted_at IS NULL AND c.ai_enabled=1
+AND p.status='active' AND p.deleted_at IS NULL`).bind(childId,parentId).first();
+}
 export async function usernameExists(env, username, ignore) {
     const normalized = String(username || "").trim();
     if (!normalized)
@@ -1930,11 +2019,15 @@ export async function validateCategoryOwnership(env, parentId, categoryId) {
 export async function replaceAssignees(env, parentId, table, key, keyValue, childIds) {
     await validateChildIds(env, parentId, childIds || []);
     await env.DB.prepare(`DELETE FROM ${table} WHERE ${key}=?`).bind(keyValue).run();
-    for (const childId of (childIds || [])) {
+    for (const childId of new Set(childIds || [])) {
         await env.DB.prepare(`INSERT INTO ${table} (${key}, child_id) VALUES (?, ?)`).bind(keyValue, childId).run();
     }
 }
 export async function replaceRewardPrerequisites(env, parentId, rewardId, prerequisites = []) {
+    for (const item of prerequisites) {
+        const count = Number(item.requiredCount ?? item.required_count ?? 1);
+        if (!(item.taskId || item.task_id) || !Number.isInteger(count) || count < 1) throw fail("BAD_REQUEST", "奖励前置任务和次数无效，次数必须为正整数",400);
+    }
     const taskIds = prerequisites.map((item) => String(item.taskId || item.task_id || "").trim()).filter(Boolean);
     await validateTaskIds(env, parentId, taskIds);
     await env.DB.prepare("DELETE FROM reward_prerequisites WHERE reward_id=?").bind(rewardId).run();
@@ -1961,7 +2054,10 @@ export async function completedTaskCount(env, childId, taskId, periodKeyValue = 
     const row = await env.DB.prepare(`SELECT COUNT(*) v FROM task_submissions WHERE child_id=? AND task_id=? AND status='approved'${periodClause}`)
         .bind(...params)
         .first();
-    return Number(row?.v || 0);
+    await ensureArchiveFacts(env);
+    const archived = await env.DB.prepare(`SELECT COUNT(*) v FROM activity_archive_facts f JOIN children c ON c.id=f.child_id AND c.parent_id=f.parent_id
+WHERE f.child_id=? AND f.event_type='task' AND json_extract(f.data_json,'$.task_id')=?${periodKeyValue ? " AND json_extract(f.data_json,'$.period_key')=?" : ""}`).bind(...params).first();
+    return Number(row?.v || 0) + Number(archived?.v || 0);
 }
 export async function unmetRewardPrerequisites(env, rewardId, childId, at = nowIso()) {
     const rows = await rewardPrerequisites(env, rewardId);
@@ -2111,18 +2207,29 @@ export async function frozenPointsForChildren(env, childIds) {
         .all()).results;
     return new Map(rows.map((row) => [row.child_id, Number(row.frozen || 0)]));
 }
-export async function recalcAchievements(env, parentId, childId) {
+export async function recalcAchievements(env, parentId, childId, at = nowIso()) {
     const achievements = await env.DB.prepare("SELECT * FROM achievements WHERE parent_id=? AND is_active=1 AND deleted_at IS NULL").bind(parentId).all();
     const offset = await timezoneOffsetMinutes(env);
-    const now = nowIso();
+    const now = at;
     const current = await balance(env, childId);
     const approvedTasks = (await env.DB.prepare(`SELECT s.task_id, s.submitted_at, t.category_id
 FROM task_submissions s
 JOIN tasks t ON t.id=s.task_id
 WHERE s.child_id=? AND s.status='approved'`).bind(childId).all()).results;
-    const positiveLedger = (await env.DB.prepare("SELECT amount, created_at FROM point_ledger WHERE child_id=? AND amount > 0").bind(childId).all()).results;
+    approvedTasks.push(...await archivedFacts(env, parentId, childId, "task"));
+    const positiveLedger = (await env.DB.prepare("SELECT amount, created_at FROM point_ledger WHERE child_id=? AND parent_id=? AND amount > 0 AND source_type IN ('task','task_set','praise') AND revoked_at IS NULL").bind(childId, parentId).all()).results;
+    positiveLedger.push(...await archivedFacts(env, parentId, childId, "earned"));
     const feedbackLedger = (await env.DB.prepare("SELECT source_type, created_at FROM point_ledger WHERE child_id=? AND source_type IN ('praise', 'criticism') AND revoked_at IS NULL").bind(childId).all()).results;
     const redemptions = (await env.DB.prepare("SELECT requested_at FROM reward_redemptions WHERE child_id=? AND status IN ('pending','redeemed')").bind(childId).all()).results;
+    // Missing historical days cannot prove an absence of criticism.
+    const unknownDays = [];
+    const missingMonths = (await env.DB.prepare("SELECT month_key FROM activity_archives WHERE parent_id=? AND child_id=? AND history_complete=0").bind(parentId, childId).all()).results;
+    for (const { month_key } of missingMonths) {
+        const [year, month] = month_key.split("-").map(Number);
+        const count = new Date(Date.UTC(year, month, 0)).getUTCDate();
+        for (let day = 1; day <= count; day++) unknownDays.push(new Date(Date.UTC(year, month - 1, day, 12) - offset * 60000).toISOString());
+    }
+    const absenceEvents = [...feedbackLedger.filter((row) => row.source_type === "criticism").map((row) => row.created_at), ...unknownDays];
     const notifications = [];
     await env.DB.transaction(async () => {
         for (const achievement of achievements.results) {
@@ -2161,10 +2268,10 @@ WHERE s.child_id=? AND s.status='approved'`).bind(childId).all()).results;
                 value = consecutiveDayStreak(feedbackLedger.filter((row) => row.source_type === "praise").map((row) => row.created_at), offset);
             }
             else if (normalized.rule_type === "no_criticism_days") {
-                value = daysWithoutEvents(feedbackLedger.filter((row) => row.source_type === "criticism").map((row) => row.created_at), now, offset, Math.max(1, Number(normalized.threshold)));
+                value = daysWithoutEvents(absenceEvents, now, offset, Math.max(1, Number(normalized.threshold)));
             }
             else if (normalized.rule_type === "no_criticism_window") {
-                const count = countRowsInWindow(feedbackLedger.filter((row) => row.source_type === "criticism"), "created_at", normalized, offset, now);
+                const count = countRowsInWindow(absenceEvents.map((created_at) => ({ created_at })), "created_at", normalized, offset, now);
                 value = count === 0 ? 1 : 0;
             }
             else if (normalized.rule_type === "total_earned") {
@@ -2183,7 +2290,7 @@ WHERE s.child_id=? AND s.status='approved'`).bind(childId).all()).results;
                     .bind(childId, achievement.id)
                     .first();
                 await env.DB.prepare("INSERT OR IGNORE INTO child_achievements (child_id, achievement_id, unlocked_at) VALUES (?, ?, ?)")
-                    .bind(childId, achievement.id, nowIso())
+                    .bind(childId, achievement.id, now)
                     .run();
                 if (!already && achievement.unlock_reward_id) {
                     notifications.push({
@@ -2289,7 +2396,90 @@ export async function listConfig(env, parentId) {
 }
 // Imported items default to disabled (is_active=0) for safety review
 export function importedActive(item) {
-    return 0;
+    return Number(item.is_active ?? item.isActive ?? 0) === 1 ? 1 : 0;
+}
+export function taskSetWindowInput(input, tasks, today) {
+    const settlementMode = input.settlementMode === "window" || input.settlement_mode === "window" ? "window" : "round";
+    if (settlementMode === "round") return { settlementMode, windowType: "custom", windowStart: null, windowEnd: null, windowWeekdays: [] };
+    const windowType = ["weekly", "monthly"].includes(input.windowType ?? input.window_type) ? input.windowType ?? input.window_type : "custom";
+    const windowStart = String(input.windowStart ?? input.window_start ?? "");
+    const windowEnd = String(input.windowEnd ?? input.window_end ?? "");
+    const rawWeekdays = Array.isArray(input.windowWeekdays ?? input.window_weekdays) ? input.windowWeekdays ?? input.window_weekdays : [];
+    const windowWeekdays = [...new Set(rawWeekdays.map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6))];
+    if (!windowWeekdays.length) return { error: "请至少选择一个星期" };
+    if (tasks.some((task) => !normalizeWeekdays(task.enabled_weekdays).some((day) => windowWeekdays.includes(day)))) return { error: "每个子任务都需至少有一个与时间窗重叠的可做星期" };
+    if (windowType !== "custom") {
+        const allowed = windowType === "weekly" ? ["daily", "weekly"] : ["daily", "weekly", "monthly"];
+        if (tasks.some((task) => !allowed.includes(task.period))) return { error: windowType === "weekly" ? "每周任务集仅可包含每日或每周任务" : "每月任务集仅可包含每日、每周或每月任务" };
+        return { settlementMode, windowType, windowStart: null, windowEnd: null, windowWeekdays };
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(windowStart) || !/^\d{4}-\d{2}-\d{2}$/.test(windowEnd) || windowStart > windowEnd) return { error: "时间窗日期范围无效" };
+    if (windowStart <= today) return { error: "时间窗开始日期必须从明天起" };
+    return { settlementMode, windowType, windowStart, windowEnd, windowWeekdays };
+}
+
+export function normalizeFeedbackConfig(input) {
+    const kind = input.kind || "praise";
+    const title = String(input.title || "").trim();
+    const points = Number(input.points ?? 0);
+    const isRemediable = kind === "criticism" && Number(input.isRemediable ?? input.is_remediable ?? 0) === 1 ? 1 : 0;
+    const remedyCondition = isRemediable ? String(input.remedyCondition ?? input.remedy_condition ?? "").trim() : "";
+    const remedyPoints = isRemediable ? Number(input.remedyPoints ?? input.remedy_points ?? 0) : 0;
+    const remedyDeadlineHours = isRemediable ? Number(input.remedyDeadlineHours ?? input.remedy_deadline_hours ?? 24) : 24;
+    const error = validateEnum(kind,["praise","criticism"],"条款类型") || validateInput(title,INPUT_RULES.title,"标题") || validateInput(points,INPUT_RULES.points,"积分");
+    if (error) throw fail("BAD_REQUEST",error,400);
+    if (isRemediable && (!Number.isFinite(remedyPoints) || remedyPoints<0 || remedyPoints>points || !Number.isInteger(remedyDeadlineHours) || remedyDeadlineHours<1)) throw fail("BAD_REQUEST","补救积分须在零到原扣分之间，时限须为正整数小时",400);
+    return {kind,title,points,isRemediable,remedyCondition,remedyPoints,remedyDeadlineHours};
+}
+
+export function normalizeRewardConfig(input) {
+    const title = String(input.title || "").trim();
+    const costPoints = Number(input.costPoints ?? input.cost_points ?? 0);
+    const stock = input.stock ?? null;
+    const limitPeriod = input.limitPeriod || input.limit_period || "daily";
+    const limitCount = limitPeriod === "once" ? 1 : (input.limitCount ?? input.limit_count ?? 1);
+    const error = validateInput(title, INPUT_RULES.title, "标题") || validateInput(costPoints, INPUT_RULES.costPoints, "积分") || validateEnum(limitPeriod,["none","daily","weekly","monthly","once"],"限制周期") ||
+        (stock !== null ? validateInput(stock,INPUT_RULES.stock,"库存") : null);
+    if (error) throw fail("BAD_REQUEST",error,400);
+    if (limitPeriod !== "none" && (!Number.isInteger(Number(limitCount)) || Number(limitCount)<1)) throw fail("BAD_REQUEST","奖励周期次数必须为正整数",400);
+    return { title,costPoints,stock,limitPeriod,limitCount:limitPeriod === "none" ? null : Number(limitCount) };
+}
+
+export function normalizeTaskConfig(input) {
+    const period = input.period || "daily";
+    const limitCount = Number(input.limitCount ?? input.limit_count ?? 1);
+    const isRequired = period !== "once" && Number(input.isRequired ?? input.is_required ?? 0) === 1 ? 1 : 0;
+    const requiredCount = isRequired ? Number(input.requiredCount ?? input.required_count ?? 1) : 0;
+    const requiredPenaltyPoints = isRequired ? Number(input.requiredPenaltyPoints ?? input.required_penalty_points ?? 0) : 0;
+    const points = Number(input.points ?? 0);
+    const error = validateEnum(period, ["daily", "weekly", "monthly", "once"], "周期")
+        || validateInput(String(input.title || "").trim(), INPUT_RULES.title, "标题")
+        || (!String(input.title || "").trim() ? "请填写标题" : null)
+        || (!Number.isInteger(limitCount) || limitCount < 1 || limitCount > 9999 ? "周期最多次数必须为 1–9999 的整数" : null)
+        || (isRequired && (!Number.isInteger(requiredCount) || requiredCount < 1 || requiredCount > limitCount) ? "必做次数必须为正整数，且不能超过周期最多次数" : null)
+        || (!Number.isInteger(requiredPenaltyPoints) || requiredPenaltyPoints < 0 || requiredPenaltyPoints > 999999 ? "未达标扣分必须为 0–999999 的整数" : null)
+        || (!Number.isFinite(points) || points < 0 || points > 999999 ? "任务积分必须在 0–999999 之间" : null);
+    if (error) throw fail("BAD_REQUEST", error, 400);
+    const rawDeadline = input.submissionDeadline ?? input.submission_deadline ?? input.submission_deadline_json;
+    const submissionDeadline = normalizeTaskSubmissionDeadline(period, rawDeadline);
+    if (rawDeadline && rawDeadline !== "null" && !submissionDeadline) throw fail("BAD_REQUEST", "提交截止时间格式无效", 400);
+    const gradingMode = input.gradingMode ?? input.grading_mode ?? "fixed";
+    if (!["fixed", "completion"].includes(gradingMode)) throw fail("BAD_REQUEST", "给分方式无效", 400);
+    let rawStandards = input.completionStandards ?? input.completion_standards ?? input.completion_standards_json ?? [];
+    if (typeof rawStandards === "string") {
+        try { rawStandards = JSON.parse(rawStandards); } catch { throw fail("BAD_REQUEST", "完成程度标准格式无效", 400); }
+    }
+    if (gradingMode === "completion" && (!Array.isArray(rawStandards) || !rawStandards.length || rawStandards.some((item) => !String(item?.label || "").trim() || !Number.isFinite(Number(item.points)) || Number(item.points) < 0 || Number(item.points) > 999999)))
+        throw fail("BAD_REQUEST", "完成程度给分需要有效的文字标准和积分", 400);
+    const completionStandards = gradingMode === "completion" ? normalizeCompletionStandards(rawStandards) : [];
+    if (gradingMode === "completion" && new Set(rawStandards.map((item) => String(item.label).trim())).size !== rawStandards.length) throw fail("BAD_REQUEST", "完成程度标准名称不能重复", 400);
+    const requiredRemedyEnabled = isRequired && Number(input.requiredRemedyEnabled ?? input.required_remedy_enabled ?? 0) === 1 ? 1 : 0;
+    const requiredRemedyCondition = requiredRemedyEnabled ? String(input.requiredRemedyCondition ?? input.required_remedy_condition ?? "").trim() : "";
+    const requiredRemedyPoints = requiredRemedyEnabled ? Number(input.requiredRemedyPoints ?? input.required_remedy_points ?? 0) : 0;
+    const requiredRemedyDeadlineHours = requiredRemedyEnabled ? Number(input.requiredRemedyDeadlineHours ?? input.required_remedy_deadline_hours ?? 24) : 24;
+    if (requiredRemedyEnabled && (!requiredRemedyCondition || !Number.isInteger(requiredRemedyPoints) || requiredRemedyPoints < 1 || requiredRemedyPoints > requiredPenaltyPoints || !Number.isInteger(requiredRemedyDeadlineHours) || requiredRemedyDeadlineHours < 1))
+        throw fail("BAD_REQUEST", "补救须填写条件，可挽回积分须在 1 到扣分之间，时限须为正整数小时", 400);
+    return { period, limitCount, isRequired, requiredCount, requiredPenaltyPoints, requiredRemedyEnabled, requiredRemedyCondition, requiredRemedyPoints, requiredRemedyDeadlineHours, gradingMode, completionStandards, submissionDeadline };
 }
 export async function insertTaskFromConfig(env, parentId, item, categoryMap, childMap) {
     const title = String(item.title || "").trim();
@@ -2304,18 +2494,9 @@ export async function insertTaskFromConfig(env, parentId, item, categoryMap, chi
         return false;
     await ensureRequiredTaskSchema(env);
     const taskId = id();
-    const isRequired = period !== "once" && item.is_required ? 1 : 0;
-    const requiredCount = isRequired ? Math.max(1, Number(item.required_count || item.requiredCount || 1)) : 0;
-    const requiredPenaltyPoints = isRequired ? Math.max(0, Number(item.required_penalty_points || item.requiredPenaltyPoints || 0)) : 0;
-    const requiredRemedyEnabled = isRequired && requiredPenaltyPoints > 0 && Number(item.required_remedy_enabled ?? item.requiredRemedyEnabled ?? 0) === 1 ? 1 : 0;
-    const requiredRemedyCondition = requiredRemedyEnabled ? String(item.required_remedy_condition ?? item.requiredRemedyCondition ?? "").trim() : "";
-    const requiredRemedyPoints = requiredRemedyEnabled ? Math.min(requiredPenaltyPoints, Math.max(0, Number(item.required_remedy_points ?? item.requiredRemedyPoints ?? 0))) : 0;
-    const requiredRemedyDeadlineHours = requiredRemedyEnabled ? Math.max(1, Number(item.required_remedy_deadline_hours ?? item.requiredRemedyDeadlineHours ?? 24)) : 24;
-    const gradingMode = item.grading_mode === "completion" || item.gradingMode === "completion" ? "completion" : "fixed";
-    const completionStandards = gradingMode === "completion" ? normalizeCompletionStandards(item.completionStandards || item.completion_standards || JSON.parse(item.completion_standards_json || "[]")) : [];
-    const submissionDeadline = normalizeTaskSubmissionDeadline(period, item.submissionDeadline ?? item.submission_deadline ?? item.submission_deadline_json);
+    const { limitCount, isRequired, requiredCount, requiredPenaltyPoints, requiredRemedyEnabled, requiredRemedyCondition, requiredRemedyPoints, requiredRemedyDeadlineHours, gradingMode, completionStandards, submissionDeadline } = normalizeTaskConfig(item);
     await env.DB.prepare("INSERT INTO tasks (id, parent_id, category_id, title, description, period, point_type, points, icon_type, icon_value, limit_count, enabled_weekdays, is_active, is_required, required_count, required_penalty_points, required_remedy_enabled, required_remedy_condition, required_remedy_points, required_remedy_deadline_hours, grading_mode, completion_standards_json, submission_deadline_json) VALUES (?, ?, ?, ?, ?, ?, 'earn', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .bind(taskId, parentId, categoryId, title, item.description || "", period, Number(item.points || 0), item.icon_type || "emoji", item.icon_value || "✅", Math.max(1, Number(item.limit_count || item.limitCount || 1)), weekdayJson(item.enabledWeekdays || item.enabled_weekdays), importedActive(item), isRequired, requiredCount, requiredPenaltyPoints, requiredRemedyEnabled, requiredRemedyCondition, requiredRemedyPoints, requiredRemedyDeadlineHours, gradingMode, JSON.stringify(completionStandards), JSON.stringify(submissionDeadline))
+        .bind(taskId, parentId, categoryId, title, item.description || "", period, Number(item.points || 0), item.icon_type || "emoji", item.icon_value || "✅", limitCount, weekdayJson(item.enabledWeekdays || item.enabled_weekdays), importedActive(item), isRequired, requiredCount, requiredPenaltyPoints, requiredRemedyEnabled, requiredRemedyCondition, requiredRemedyPoints, requiredRemedyDeadlineHours, gradingMode, JSON.stringify(completionStandards), JSON.stringify(submissionDeadline))
         .run();
     const requestedAssignees = item.assignee_names || item.assigneeNames || [];
     await replaceAssignees(env, parentId, "task_assignees", "task_id", taskId, requestedAssignees.map((name) => childMap.get(name)).filter(Boolean));
@@ -2456,6 +2637,9 @@ function snapshotAssignees(item, children) {
 }
 
 export async function applyConfigGroupSnapshot(env, parentId, snapshot) {
+    for (const item of snapshot.tasks || []) normalizeTaskConfig(item);
+    for (const item of snapshot.rewards || []) normalizeRewardConfig(item);
+    for (const item of snapshot.feedbackTemplates || snapshot.feedback_templates || []) normalizeFeedbackConfig(item);
     await ensureCategorySchema(env);
     await ensureRewardOnceSchema(env);
     await Promise.all([ensureRequiredTaskSchema(env), ensureTaskSetSchema(env)]);
@@ -2498,21 +2682,12 @@ WHERE ts.parent_id=? AND ts.deleted_at IS NULL AND (s.status='pending' OR (s.sta
         const taskMap = new Map();
         for (const item of snapshot.tasks || []) {
             const categoryId = categoryMap.get(item.category_id || item.categoryId) || fallbackCategoryId;
-            if (!categoryId) continue;
+            if (!categoryId) throw fail("IMPORT_REFERENCE", `任务“${item.title}”：分类不存在`,400);
             const period = item.period || "daily";
             const taskId = id();
-            const isRequired = period !== "once" && Number(item.is_required ?? item.isRequired ?? 0) ? 1 : 0;
-            const requiredCount = isRequired ? Math.max(1, Number(item.required_count ?? item.requiredCount ?? 1)) : 0;
-            const requiredPenaltyPoints = isRequired ? Math.max(0, Number(item.required_penalty_points ?? item.requiredPenaltyPoints ?? 0)) : 0;
-            const requiredRemedyEnabled = isRequired && requiredPenaltyPoints > 0 && Number(item.required_remedy_enabled ?? item.requiredRemedyEnabled ?? 0) === 1 ? 1 : 0;
-            const requiredRemedyCondition = requiredRemedyEnabled ? String(item.required_remedy_condition ?? item.requiredRemedyCondition ?? "").trim() : "";
-            const requiredRemedyPoints = requiredRemedyEnabled ? Math.min(requiredPenaltyPoints, Math.max(0, Number(item.required_remedy_points ?? item.requiredRemedyPoints ?? 0))) : 0;
-            const requiredRemedyDeadlineHours = requiredRemedyEnabled ? Math.max(1, Number(item.required_remedy_deadline_hours ?? item.requiredRemedyDeadlineHours ?? 24)) : 24;
-            const gradingMode = item.grading_mode === "completion" || item.gradingMode === "completion" ? "completion" : "fixed";
-            const completionStandards = gradingMode === "completion" ? normalizeCompletionStandards(item.completionStandards || item.completion_standards || JSON.parse(item.completion_standards_json || "[]")) : [];
-            const submissionDeadline = normalizeTaskSubmissionDeadline(period, item.submissionDeadline ?? item.submission_deadline ?? item.submission_deadline_json);
+            const { limitCount, isRequired, requiredCount, requiredPenaltyPoints, requiredRemedyEnabled, requiredRemedyCondition, requiredRemedyPoints, requiredRemedyDeadlineHours, gradingMode, completionStandards, submissionDeadline } = normalizeTaskConfig(item);
             await env.DB.prepare("INSERT INTO tasks (id, parent_id, category_id, title, description, period, point_type, points, icon_type, icon_value, limit_count, enabled_weekdays, is_active, is_required, required_count, required_penalty_points, required_remedy_enabled, required_remedy_condition, required_remedy_points, required_remedy_deadline_hours, grading_mode, completion_standards_json, submission_deadline_json) VALUES (?, ?, ?, ?, ?, ?, 'earn', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                .bind(taskId, parentId, categoryId, String(item.title || "未命名任务").trim() || "未命名任务", item.description || "", period, Number(item.points || 0), item.icon_type || item.iconType || "emoji", item.icon_value || item.iconValue || "✅", Math.max(1, Number(item.limit_count ?? item.limitCount ?? 1)), weekdayJson(item.enabledWeekdays || item.enabled_weekdays), Number(item.is_active ?? item.isActive ?? 1) === 0 ? 0 : 1, isRequired, requiredCount, requiredPenaltyPoints, requiredRemedyEnabled, requiredRemedyCondition, requiredRemedyPoints, requiredRemedyDeadlineHours, gradingMode, JSON.stringify(completionStandards), JSON.stringify(submissionDeadline))
+                .bind(taskId, parentId, categoryId, String(item.title || "未命名任务").trim() || "未命名任务", item.description || "", period, Number(item.points || 0), item.icon_type || item.iconType || "emoji", item.icon_value || item.iconValue || "✅", limitCount, weekdayJson(item.enabledWeekdays || item.enabled_weekdays), Number(item.is_active ?? item.isActive ?? 1) === 0 ? 0 : 1, isRequired, requiredCount, requiredPenaltyPoints, requiredRemedyEnabled, requiredRemedyCondition, requiredRemedyPoints, requiredRemedyDeadlineHours, gradingMode, JSON.stringify(completionStandards), JSON.stringify(submissionDeadline))
                 .run();
             const assigned = snapshotAssignees(item, children);
             stats.skippedAssignments += assigned.skipped;
@@ -2521,14 +2696,15 @@ WHERE ts.parent_id=? AND ts.deleted_at IS NULL AND (s.status='pending' OR (s.sta
             stats.tasks += 1;
         }
         for (const item of snapshot.taskSets || []) {
-            const taskIds = (item.taskIds || []).map((taskId) => taskMap.get(taskId)).filter(Boolean);
-            const settlementMode = item.settlementMode === "window" || item.settlement_mode === "window" ? "window" : "round";
-            const windowType = ["weekly", "monthly"].includes(item.windowType || item.window_type) ? item.windowType || item.window_type : "custom";
-            const windowStart = item.windowStart || item.window_start || null;
-            const windowEnd = item.windowEnd || item.window_end || null;
-            const windowWeekdays = normalizeWeekdays(item.windowWeekdays || item.window_weekdays);
-            const tomorrow = localDateKey(new Date(Date.now() + DAY_MS), await timezoneOffsetMinutes(env));
-            if (taskIds.length < (settlementMode === "window" ? 1 : 2) || (settlementMode === "window" && (windowType === "custom" ? (!windowStart || !windowEnd || windowStart > windowEnd || windowStart < tomorrow) : !windowWeekdays.length)) || !(await taskSetEligibleChildIds(env, parentId, taskIds)).length) continue;
+            const taskIds = (item.taskIds || []).map((taskId) => {
+                if (!taskMap.has(taskId)) throw fail("IMPORT_REFERENCE", `任务集“${item.title}”：成员 ${taskId} 不存在`,400);
+                return taskMap.get(taskId);
+            });
+            const members = (snapshot.tasks || []).filter((task) => (item.taskIds || []).includes(task.id));
+            const window = taskSetWindowInput(item,members,localDateKey(undefined,await timezoneOffsetMinutes(env)));
+            if (window.error) throw fail("IMPORT_CONFIG", `任务集“${item.title}”：${window.error}`,400);
+            const { settlementMode, windowType, windowStart, windowEnd, windowWeekdays } = window;
+            if (taskIds.length < (settlementMode === "window" ? 1 : 2) || new Set(taskIds).size !== taskIds.length) throw fail("IMPORT_CONFIG", `任务集“${item.title}”：成员数量无效或重复`,400);
             const taskSetId = id();
             const active = Number(item.is_active ?? item.isActive ?? 1) === 0 ? 0 : 1;
             const startedAt = settlementMode === "window" && windowType !== "custom" && active ? nowIso() : null;
@@ -2540,43 +2716,44 @@ WHERE ts.parent_id=? AND ts.deleted_at IS NULL AND (s.status='pending' OR (s.sta
         }
         const achievementMap = new Map();
         for (const item of snapshot.achievements || []) {
+            if ((item.target_task_id || item.targetTaskId) && !taskMap.has(item.target_task_id || item.targetTaskId)) throw fail("IMPORT_REFERENCE", `成就“${item.title}”：指定任务不存在`,400);
+            if ((item.target_category_id || item.targetCategoryId) && !categoryMap.has(item.target_category_id || item.targetCategoryId)) throw fail("IMPORT_REFERENCE", `成就“${item.title}”：指定分类不存在`,400);
             const rule = normalizeAchievementInput({
                 ...item,
                 targetTaskId: taskMap.get(item.target_task_id || item.targetTaskId) || "",
                 targetCategoryId: categoryMap.get(item.target_category_id || item.targetCategoryId) || ""
             });
             const achievementId = id();
-            await env.DB.prepare("INSERT INTO achievements (id, parent_id, title, description, metric, threshold, icon_type, icon_value, rule_type, window_type, window_start, window_end, target_task_id, target_category_id, unlock_reward_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                .bind(achievementId, parentId, String(item.title || "未命名成就").trim() || "未命名成就", item.description || "", rule.metric, rule.threshold, item.icon_type || item.iconType || "emoji", item.icon_value || item.iconValue || "🏅", rule.ruleType, rule.windowType, rule.windowStart, rule.windowEnd, rule.targetTaskId, rule.targetCategoryId, null)
+            await env.DB.prepare("INSERT INTO achievements (id, parent_id, title, description, metric, threshold, icon_type, icon_value, rule_type, window_type, window_start, window_end, target_task_id, target_category_id, unlock_reward_id, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                .bind(achievementId, parentId, String(item.title || "未命名成就").trim() || "未命名成就", item.description || "", rule.metric, rule.threshold, item.icon_type || item.iconType || "emoji", item.icon_value || item.iconValue || "🏅", rule.ruleType, rule.windowType, rule.windowStart, rule.windowEnd, rule.targetTaskId, rule.targetCategoryId, null, Number(item.is_active ?? item.isActive ?? 1) === 0 ? 0 : 1)
                 .run();
             achievementMap.set(item.id, achievementId);
             stats.achievements += 1;
         }
         for (const item of snapshot.rewards || []) {
+            const normalized = normalizeRewardConfig(item);
             const rewardId = id();
             await env.DB.prepare("INSERT INTO rewards (id, parent_id, title, description, cost_points, stock, limit_period, limit_count, redeem_weekdays, icon_type, icon_value, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                .bind(rewardId, parentId, String(item.title || "未命名奖励").trim() || "未命名奖励", item.description || "", Number(item.cost_points ?? item.costPoints ?? 0), item.stock ?? null, item.limit_period || item.limitPeriod || "daily", (item.limit_period || item.limitPeriod) === "once" ? 1 : item.limit_count ?? item.limitCount ?? 1, weekdayJson(item.redeemWeekdays || item.redeem_weekdays), item.icon_type || item.iconType || "emoji", item.icon_value || item.iconValue || "🎁", Number(item.is_active ?? item.isActive ?? 1) === 0 ? 0 : 1)
+                .bind(rewardId, parentId, String(item.title || "未命名奖励").trim() || "未命名奖励", item.description || "", normalized.costPoints, normalized.stock, normalized.limitPeriod, normalized.limitCount, weekdayJson(item.redeemWeekdays || item.redeem_weekdays), item.icon_type || item.iconType || "emoji", item.icon_value || item.iconValue || "🎁", Number(item.is_active ?? item.isActive ?? 1) === 0 ? 0 : 1)
                 .run();
             const assigned = snapshotAssignees(item, children);
             stats.skippedAssignments += assigned.skipped;
             await replaceAssignees(env, parentId, "reward_assignees", "reward_id", rewardId, assigned.valid);
             const prerequisites = (item.prerequisites || []).map((prerequisite) => ({
-                ...prerequisite,
+                required_count: prerequisite.required_count ?? prerequisite.requiredCount,
                 task_id: taskMap.get(prerequisite.task_id || prerequisite.taskId)
-            })).filter((prerequisite) => prerequisite.task_id);
+            }));
+            if (prerequisites.some((prerequisite) => !prerequisite.task_id)) throw fail("IMPORT_REFERENCE", `奖励“${item.title}”：前置任务不存在`,400);
             await replaceRewardPrerequisites(env, parentId, rewardId, prerequisites);
             const requiredAchievementId = achievementMap.get(item.requiredAchievementId || item.required_achievement_id);
+            if ((item.requiredAchievementId || item.required_achievement_id) && !requiredAchievementId) throw fail("IMPORT_REFERENCE", `奖励“${item.title}”：前置成就不存在`,400);
             if (requiredAchievementId) await replaceRewardAchievementRequirement(env, parentId, rewardId, requiredAchievementId);
             stats.rewards += 1;
         }
         for (const item of snapshot.feedbackTemplates || snapshot.feedback_templates || []) {
-            const kind = item.kind === "criticism" ? "criticism" : "praise";
-            const points = Math.max(0, Number(item.points || 0));
-            const isRemediable = kind === "criticism" && Number(item.is_remediable ?? item.isRemediable ?? 0) === 1 ? 1 : 0;
-            const remedyPoints = isRemediable ? Math.max(0, Math.min(points, Number(item.remedy_points ?? item.remedyPoints ?? 0))) : 0;
-            const remedyDeadlineHours = isRemediable ? Math.max(1, Number(item.remedy_deadline_hours ?? item.remedyDeadlineHours ?? 24)) : 24;
+            const { kind,points,isRemediable,remedyPoints,remedyDeadlineHours,remedyCondition } = normalizeFeedbackConfig(item);
             await env.DB.prepare("INSERT INTO feedback_templates (id, parent_id, kind, title, description, points, icon_type, icon_value, is_active, is_remediable, remedy_condition, remedy_points, remedy_deadline_hours) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                .bind(id(), parentId, kind, String(item.title || "未命名条款").trim() || "未命名条款", item.description || "", points, item.icon_type || item.iconType || "emoji", item.icon_value || item.iconValue || (kind === "praise" ? "✨" : "⚠️"), Number(item.is_active ?? item.isActive ?? 1) === 0 ? 0 : 1, isRemediable, isRemediable ? String(item.remedy_condition ?? item.remedyCondition ?? "").trim() : "", remedyPoints, remedyDeadlineHours)
+                .bind(id(), parentId, kind, String(item.title || "未命名条款").trim() || "未命名条款", item.description || "", points, item.icon_type || item.iconType || "emoji", item.icon_value || item.iconValue || (kind === "praise" ? "✨" : "⚠️"), Number(item.is_active ?? item.isActive ?? 1) === 0 ? 0 : 1, isRemediable, remedyCondition, remedyPoints, remedyDeadlineHours)
                 .run();
             stats.feedbackTemplates += 1;
         }
@@ -2625,6 +2802,12 @@ export async function deleteConfigGroup(env, parentId, groupId) {
 }
 
 export async function importConfig(env, parentId, input) {
+    for (const item of input.tasks || []) normalizeTaskConfig(item);
+    for (const item of input.rewards || []) normalizeRewardConfig(item);
+    for (const item of input.feedbackTemplates || input.feedback_templates || []) normalizeFeedbackConfig(item);
+    return env.DB.transaction(() => importConfigInner(env, parentId, input));
+}
+async function importConfigInner(env, parentId, input) {
     await ensureFeedbackSchema(env);
     await ensureCriticismRemedySchema(env);
     await ensureTaskSetSchema(env);
@@ -2637,6 +2820,8 @@ export async function importConfig(env, parentId, input) {
         feedbackTemplates: { created: 0, skipped: 0 }
     };
     stats.ignoredAssignments = 0;
+    stats.warnings = [];
+    if (Number(input.version || 0) < 5) stats.warnings.push("旧格式可能缺少启停状态或给分档位；缺省按停用、固定给分导入");
     const children = (await env.DB.prepare("SELECT id, display_name FROM children WHERE parent_id=? AND deleted_at IS NULL").bind(parentId).all()).results;
     const childMap = new Map(children.map((child) => [child.display_name, child.id]));
     const categoryRows = (await env.DB.prepare("SELECT id, name FROM task_categories WHERE is_active=1 AND ((is_system=1 AND id NOT IN (SELECT source_system_id FROM task_categories WHERE owner_id=? AND source_system_id IS NOT NULL)) OR owner_id=?)").bind(parentId, parentId).all()).results;
@@ -2663,32 +2848,47 @@ export async function importConfig(env, parentId, input) {
         else
             stats.tasks.skipped += 1;
     }
-    const taskRows = (await env.DB.prepare("SELECT id, title FROM tasks WHERE parent_id=? AND deleted_at IS NULL ORDER BY created_at DESC")
+    const taskRows = (await env.DB.prepare("SELECT id, title, period, enabled_weekdays FROM tasks WHERE parent_id=? AND deleted_at IS NULL ORDER BY created_at DESC")
         .bind(parentId)
         .all()).results;
-    const taskMap = new Map(taskRows.map((task) => [task.title, task.id]));
-    const taskMapByKey = new Map(taskRows.map((task) => [`${task.title}:${task.period}`, task.id]));
+    const resolveByName = (title, period, label) => {
+        const candidates = taskRows.filter((task) => task.title === title && (!period || task.period === period));
+        if (candidates.length !== 1) throw fail("IMPORT_REFERENCE", `${label}：任务“${title || "未指定"}”${candidates.length ? "存在同名歧义" : "不存在"}，请提供明确周期或文件内引用`, 400);
+        return candidates[0].id;
+    };
+    const sourceMap = new Map();
+    for (const item of input.tasks || []) {
+        const ref = item.ref || item.id;
+        if (ref) {
+            if (sourceMap.has(ref)) throw fail("IMPORT_REFERENCE", `重复的文件任务引用：${ref}`, 400);
+            sourceMap.set(ref, resolveByName(item.title, item.period || "daily", "任务映射"));
+        }
+    }
+    const resolveTask = (ref, title, period, label) => {
+        if (ref && sourceMap.has(ref)) return sourceMap.get(ref);
+        if (title) return resolveByName(title, period, label);
+        throw fail("IMPORT_REFERENCE", `${label}：无法解析文件任务引用 ${ref || "空"}`, 400);
+    };
     for (const item of input.taskSets || []) {
         const title = String(item.title || "").trim();
         const exists = title ? await env.DB.prepare("SELECT 1 FROM task_sets WHERE parent_id=? AND title=? AND deleted_at IS NULL").bind(parentId, title).first() : true;
-        const taskIds = (item.members || []).map((member) => taskMapByKey.get(`${member.title}:${member.period || "daily"}`) || taskMap.get(member.title)).filter(Boolean);
-        const settlementMode = item.settlementMode === "window" || item.settlement_mode === "window" ? "window" : "round";
-        const windowType = ["weekly", "monthly"].includes(item.windowType || item.window_type) ? item.windowType || item.window_type : "custom";
-        const windowStart = item.windowStart || item.window_start || null;
-        const windowEnd = item.windowEnd || item.window_end || null;
-        const windowWeekdays = normalizeWeekdays(item.windowWeekdays || item.window_weekdays);
-        const tomorrow = localDateKey(new Date(Date.now() + DAY_MS), await timezoneOffsetMinutes(env));
-        if (exists || taskIds.length < (settlementMode === "window" ? 1 : 2) || new Set(taskIds).size !== taskIds.length || (settlementMode === "window" && (windowType === "custom" ? (!windowStart || !windowEnd || windowStart > windowEnd || windowStart < tomorrow) : !windowWeekdays.length))) { stats.taskSets.skipped += 1; continue; }
-        const occupied = await env.DB.prepare(`SELECT 1 FROM task_set_members WHERE task_id IN (${taskIds.map(() => "?").join(",")}) LIMIT 1`).bind(...taskIds).first();
-        if (occupied) { stats.taskSets.skipped += 1; continue; }
+        const taskIds = (item.members || []).map((member) => resolveTask(member.task_ref, member.title, member.period, `任务集“${title}”`));
+        if (exists) { stats.taskSets.skipped += 1; continue; }
+        const window = taskSetWindowInput(item, taskIds.map((taskId) => taskRows.find((task) => task.id === taskId)), localDateKey(undefined, await timezoneOffsetMinutes(env)));
+        if (window.error) throw fail("IMPORT_CONFIG", `任务集“${title}”：${window.error}`, 400);
+        const { settlementMode, windowType, windowStart, windowEnd, windowWeekdays } = window;
+        if (taskIds.length < (settlementMode === "window" ? 1 : 2) || new Set(taskIds).size !== taskIds.length) throw fail("IMPORT_CONFIG", `任务集“${title}”：成员数量无效或重复`,400);
+        const occupied = await env.DB.prepare(`SELECT 1 FROM task_set_members m JOIN task_sets ts ON ts.id=m.task_set_id WHERE ts.parent_id=? AND ts.deleted_at IS NULL AND m.task_id IN (${taskIds.map(() => "?").join(",")}) LIMIT 1`).bind(parentId,...taskIds).first();
+        if (occupied) throw fail("IMPORT_CONFIG", `任务集“${title}”：成员已属于其他任务集`,400);
         const taskSetId = id();
-        await env.DB.prepare("INSERT INTO task_sets (id, parent_id, title, description, icon_type, icon_value, is_active, settlement_mode, window_type, window_start, window_end, window_weekdays) VALUES (?, ?, ?, ?, 'emoji', ?, 0, ?, ?, ?, ?, ?)")
-            .bind(taskSetId, parentId, title, item.description || "", item.icon_value || item.iconValue || "🧩", settlementMode, windowType, windowType === "custom" ? windowStart : null, windowType === "custom" ? windowEnd : null, JSON.stringify(windowWeekdays)).run();
+        await env.DB.prepare("INSERT INTO task_sets (id, parent_id, title, description, icon_type, icon_value, is_active, settlement_mode, window_type, window_start, window_end, window_weekdays) VALUES (?, ?, ?, ?, 'emoji', ?, ?, ?, ?, ?, ?, ?)")
+            .bind(taskSetId, parentId, title, item.description || "", item.icon_value || item.iconValue || "🧩", settlementMode === "window" && windowType !== "custom" ? 0 : importedActive(item), settlementMode, windowType, windowType === "custom" ? windowStart : null, windowType === "custom" ? windowEnd : null, JSON.stringify(windowWeekdays)).run();
         for (let index = 0; index < taskIds.length; index++)
             await env.DB.prepare("INSERT INTO task_set_members (task_set_id, task_id, sort_order) VALUES (?, ?, ?)").bind(taskSetId, taskIds[index], index).run();
         stats.taskSets.created += 1;
     }
     for (const item of input.rewards || []) {
+        const normalized = normalizeRewardConfig(item);
         const title = String(item.title || "").trim();
         const exists = title ? await env.DB.prepare("SELECT id FROM rewards WHERE parent_id=? AND title=? AND deleted_at IS NULL").bind(parentId, title).first() : true;
         if (exists) {
@@ -2697,14 +2897,14 @@ export async function importConfig(env, parentId, input) {
         }
         const rewardId = id();
         await env.DB.prepare("INSERT INTO rewards (id, parent_id, title, description, cost_points, stock, limit_period, limit_count, redeem_weekdays, icon_type, icon_value, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-            .bind(rewardId, parentId, title, item.description || "", Number(item.cost_points ?? item.costPoints ?? 0), item.stock ?? null, item.limit_period || item.limitPeriod || "daily", (item.limit_period || item.limitPeriod) === "once" ? 1 : item.limit_count ?? item.limitCount ?? 1, weekdayJson(item.redeemWeekdays || item.redeem_weekdays), item.icon_type || "emoji", item.icon_value || "🎁", importedActive(item))
+            .bind(rewardId, parentId, title, item.description || "", normalized.costPoints, normalized.stock, normalized.limitPeriod, normalized.limitCount, weekdayJson(item.redeemWeekdays || item.redeem_weekdays), item.icon_type || "emoji", item.icon_value || "🎁", importedActive(item))
             .run();
         const requestedAssignees = item.assignee_names || item.assigneeNames || [];
         stats.ignoredAssignments += requestedAssignees.filter((name) => !childMap.get(name)).length;
         await replaceAssignees(env, parentId, "reward_assignees", "reward_id", rewardId, requestedAssignees.map((name) => childMap.get(name)).filter(Boolean));
         const prerequisites = (item.prerequisites || []).map((prerequisite) => ({
-            ...prerequisite,
-            task_id: prerequisite.task_id || prerequisite.taskId || taskMap.get(prerequisite.task_title || prerequisite.taskTitle)
+            required_count: prerequisite.required_count ?? prerequisite.requiredCount,
+            task_id: resolveTask(prerequisite.task_ref || prerequisite.task_id || prerequisite.taskId, prerequisite.task_title || prerequisite.taskTitle, prerequisite.task_period, `奖励“${title}”前置条件`)
         }));
         await replaceRewardPrerequisites(env, parentId, rewardId, prerequisites);
         if (item.required_achievement_title || item.requiredAchievementTitle)
@@ -2712,11 +2912,12 @@ export async function importConfig(env, parentId, input) {
         stats.rewards.created += 1;
     }
     for (const item of input.achievements || []) {
+        if ((item.target_category_name || item.targetCategoryName) && !categoryMap.has(item.target_category_name || item.targetCategoryName)) throw fail("IMPORT_REFERENCE", `成就“${item.title}”：指定分类不存在`,400);
         const title = String(item.title || "").trim();
         const rule = normalizeAchievementInput({
             ...item,
-            targetTaskId: taskMap.get(item.target_task_title || item.targetTaskTitle) || item.target_task_id || item.targetTaskId,
-            targetCategoryId: categoryMap.get(item.target_category_name || item.targetCategoryName) || item.target_category_id || item.targetCategoryId
+            targetTaskId: (item.target_task_ref || item.target_task_id || item.targetTaskId || item.target_task_title || item.targetTaskTitle) ? resolveTask(item.target_task_ref || item.target_task_id || item.targetTaskId, item.target_task_title || item.targetTaskTitle, item.target_task_period, `成就“${title}”`) : null,
+            targetCategoryId: categoryMap.get(item.target_category_name || item.targetCategoryName) || null
         });
         const exists = title ? await env.DB.prepare(`SELECT id FROM achievements
 WHERE parent_id=? AND title=? AND rule_type=? AND threshold=? AND window_type=?
@@ -2731,33 +2932,28 @@ WHERE parent_id=? AND title=? AND rule_type=? AND threshold=? AND window_type=?
         }
         await env.DB.prepare(`INSERT INTO achievements (
   id, parent_id, title, description, metric, threshold, icon_type, icon_value,
-  rule_type, window_type, window_start, window_end, target_task_id, target_category_id, unlock_reward_id
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-            .bind(id(), parentId, title, item.description || "", rule.metric, rule.threshold, item.icon_type || "emoji", item.icon_value || "🏅", rule.ruleType, rule.windowType, rule.windowStart, rule.windowEnd, rule.targetTaskId, rule.targetCategoryId, null)
+  rule_type, window_type, window_start, window_end, target_task_id, target_category_id, unlock_reward_id, is_active
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            .bind(id(), parentId, title, item.description || "", rule.metric, rule.threshold, item.icon_type || "emoji", item.icon_value || "🏅", rule.ruleType, rule.windowType, rule.windowStart, rule.windowEnd, rule.targetTaskId, rule.targetCategoryId, null, importedActive(item))
             .run();
         stats.achievements.created += 1;
     }
     for (const requirement of pendingRewardRequirements) {
-        const achievement = await env.DB.prepare("SELECT id FROM achievements WHERE parent_id=? AND title=? AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1")
-            .bind(parentId, requirement.achievementTitle)
-            .first();
+        const matches = (await env.DB.prepare("SELECT id FROM achievements WHERE parent_id=? AND title=? AND deleted_at IS NULL").bind(parentId,requirement.achievementTitle).all()).results;
+        if (matches.length !== 1) throw fail("IMPORT_REFERENCE", `前置成就不存在或同名歧义：${requirement.achievementTitle}`,400);
+        const achievement = matches[0];
         if (achievement)
             await replaceRewardAchievementRequirement(env, parentId, requirement.rewardId, achievement.id);
     }
     for (const item of input.feedbackTemplates || input.feedback_templates || []) {
-        const title = String(item.title || "").trim();
-        const kind = item.kind === "criticism" ? "criticism" : "praise";
+        const { title,kind,points,isRemediable,remedyPoints,remedyDeadlineHours,remedyCondition } = normalizeFeedbackConfig(item);
         const exists = title ? await env.DB.prepare("SELECT id FROM feedback_templates WHERE parent_id=? AND kind=? AND title=? AND deleted_at IS NULL").bind(parentId, kind, title).first() : true;
         if (exists) {
             stats.feedbackTemplates.skipped += 1;
             continue;
         }
-        const isRemediable = kind === "criticism" && Number(item.is_remediable ?? item.isRemediable ?? 0) === 1 ? 1 : 0;
-        const points = Math.max(0, Number(item.points || 0));
-        const remedyPoints = isRemediable ? Math.max(0, Math.min(points, Number(item.remedy_points ?? item.remedyPoints ?? 0))) : 0;
-        const remedyDeadlineHours = isRemediable ? Math.max(1, Number(item.remedy_deadline_hours ?? item.remedyDeadlineHours ?? 24)) : 24;
         await env.DB.prepare("INSERT INTO feedback_templates (id, parent_id, kind, title, description, points, icon_type, icon_value, is_active, is_remediable, remedy_condition, remedy_points, remedy_deadline_hours) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-            .bind(id(), parentId, kind, title, item.description || "", points, item.icon_type || "emoji", item.icon_value || (kind === "praise" ? "✨" : "⚠️"), importedActive(item), isRemediable, isRemediable ? String(item.remedy_condition ?? item.remedyCondition ?? "").trim() : "", remedyPoints, remedyDeadlineHours)
+            .bind(id(), parentId, kind, title, item.description || "", points, item.icon_type || "emoji", item.icon_value || (kind === "praise" ? "✨" : "⚠️"), importedActive(item), isRemediable, remedyCondition, remedyPoints, remedyDeadlineHours)
             .run();
         stats.feedbackTemplates.created += 1;
     }

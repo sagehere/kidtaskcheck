@@ -17,9 +17,21 @@ declare module "*/ai/index.js" {
 declare module "fs" {
   export function readFileSync(path: string, encoding?: string): string;
   export function readdirSync(path: string): string[];
+  export function mkdtempSync(prefix: string): string;
+  export function rmSync(path: string, options: { recursive?: boolean; force?: boolean }): void;
 }
 declare module "path" {
   export function join(...paths: string[]): string;
+  export function resolve(...paths: string[]): string;
+}
+declare module "node:child_process" {
+  export function fork(path: string, args: string[], options: object): any;
+  export function execFileSync(file: string, args: string[], options: object): string;
+}
+declare module "node:os" { export function tmpdir(): string; }
+declare module "node:process" {
+  export const env: Record<string,string | undefined>;
+  export const execPath: string;
 }
 declare var __dirname: string;
 

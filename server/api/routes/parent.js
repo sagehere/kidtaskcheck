@@ -1,3 +1,7 @@
+import { submissionDeadlineText } from "../../../src/lib/domain.js";
+import { pendingTaskSetDecisions } from "../utils.js";
+import { normalizeTaskConfig, normalizeFeedbackConfig, normalizeRewardConfig, taskSetWindowInput } from "../utils.js";
+import { redemptionChargedPoints, reverseRequiredPenalty } from "../utils.js";
 import { DEFAULT_TIMEZONE_OFFSET_MINUTES, localDateKey, normalizeWeekdays, normalizeTaskSubmissionDeadline, isWeekdayAllowed, prerequisitePeriodKey, signedPoints, nextPeriodReset, reportWindowRange, periodKey } from "../../../src/lib/domain.js";
 import { ok, fail, body, id, nowIso, requireRole, validateInput, INPUT_RULES, validateEnum, weekdayJson, replaceAssignees, validateChildIds, validateTaskIds, validateCategoryOwnership, usernameExists, hashPassword, verifyPassword, timezoneOffsetMinutes, timezoneLabel, settingNumber, localTimeText, escapeHtml, childUsageForPeriod, childUsageCountsForPeriods, childLatestTaskStatuses, rewardLockedByAchievement, unmetRewardPrerequisites, balance, balancesForChildren, recalcAchievements, notify, rewardPrerequisites, replaceRewardPrerequisites, replaceRewardAchievementRequirement, deleteAchievementWithExclusiveReward, listWithAssignees, normalizeAchievementInput, validateHttpsUrl, ensureRewardOnceSchema, ensureParentDelegatesSchema, actorAudit, ensureCriticismRemedySchema, settleExpiredCriticismFreezes, ensureRequiredTaskSchema, ensureChildScheduleSchema, schedulePlanHtmlToText, normalizeCompletionStandards, ensureTaskSetSchema, listTaskSets, resolveTaskSetSettlement, taskSetEligibleChildIds, taskSetHasOpenProgress, taskSetWindowLocked, settleTaskSetIfReady, settleTaskSetWindows, REPORT_CONTENT_SECTION_KEYS, getParentReportContentSettings, saveParentReportContentSettings } from "../utils.js";
 import { generateParentAiGreeting, getParentAiServiceConfig, generateReportCommentary, previousCompletedReportRange, collectReportComparison, aiConfigHash, aiReportConfigHash, ensureAiReportCommentaries, AI_FETCH_TIMEOUT_MS, listModels, enqueueCartoonReportJob, loadCartoonReportJob, publicCartoonJob, processCartoonReportJobs, enqueuePrintChecklistImageJob, loadPrintChecklistImageJob, publicPrintChecklistJob, processPrintChecklistImageJobs, enqueueScheduleImageJob, loadScheduleImageJob, publicScheduleImageJob, processScheduleImageJobs } from "../ai/index.js";
@@ -12,14 +16,6 @@ const periodText = (value) => PERIOD_LABELS[value] || String(value || "");
 const weekdaysText = (value) => normalizeWeekdays(value).map((day) => WEEKDAY_LABELS[day]).join("、");
 const signedText = (value) => `${Number(value || 0) > 0 ? "+" : ""}${Number(value || 0)}`;
 const reportDateText = (value, offset) => localTimeText(value, offset).slice(0, 10);
-
-function taskSubmissionDeadline(input, period) {
-    const value = input.submissionDeadline;
-    const deadline = normalizeTaskSubmissionDeadline(period, value);
-    if (value !== null && value !== undefined && value !== "" && !deadline)
-        return { error: "提交截止时间格式无效" };
-    return { value: JSON.stringify(deadline) };
-}
 
 function scheduleTaskCardHtml(item) {
     const meta = escapeHtml(item.category_name || "未分类") + " · " + escapeHtml(periodText(item.period)) + "最多" + Number(item.limit_count || 1) + "次 · " + Number(item.points || 0) + "分" + (item.is_required ? " · 必做" + Number(item.required_count || 1) + "次" : "");
@@ -43,43 +39,23 @@ function completionStandards(row) {
     }
 }
 
-function taskGrading(input) {
-    const gradingMode = input.gradingMode === "completion" || input.grading_mode === "completion" ? "completion" : "fixed";
-    const standards = gradingMode === "completion" ? normalizeCompletionStandards(input.completionStandards || input.completion_standards || []) : [];
-    if (gradingMode === "completion" && !standards.length) return { error: "完成程度给分至少需要一个标准" };
-    return { gradingMode, standards };
-}
-function taskRequiredRemedy(input, isRequired, requiredPenaltyPoints) {
-    const enabled = isRequired && (input.requiredRemedyEnabled === true || input.required_remedy_enabled === 1 || input.required_remedy_enabled === "1");
-    if (!enabled) return { enabled: 0, condition: "", points: 0, deadlineHours: 24 };
-    const condition = String(input.requiredRemedyCondition ?? input.required_remedy_condition ?? "").trim();
-    const points = Number(input.requiredRemedyPoints ?? input.required_remedy_points);
-    const deadlineHours = Number(input.requiredRemedyDeadlineHours ?? input.required_remedy_deadline_hours);
-    if (!condition) return { error: "请填写必做扣分补救条件" };
-    if (!Number.isInteger(points) || points < 1 || points > requiredPenaltyPoints) return { error: "可挽回积分需在 1 到未达标扣分之间" };
-    if (!Number.isInteger(deadlineHours) || deadlineHours < 1) return { error: "补救时限至少为 1 小时" };
-    return { enabled: 1, condition, points, deadlineHours };
-}
-function taskSetWindowInput(input, tasks, today) {
-    const settlementMode = input.settlementMode === "window" || input.settlement_mode === "window" ? "window" : "round";
-    if (settlementMode === "round") return { settlementMode, windowType: "custom", windowStart: null, windowEnd: null, windowWeekdays: [] };
-    const windowType = ["weekly", "monthly"].includes(input.windowType ?? input.window_type) ? input.windowType ?? input.window_type : "custom";
-    const windowStart = String(input.windowStart ?? input.window_start ?? "");
-    const windowEnd = String(input.windowEnd ?? input.window_end ?? "");
-    const rawWeekdays = Array.isArray(input.windowWeekdays ?? input.window_weekdays) ? input.windowWeekdays ?? input.window_weekdays : [];
-    const windowWeekdays = [...new Set(rawWeekdays.map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6))];
-    if (!windowWeekdays.length) return { error: "请至少选择一个星期" };
-    if (tasks.some((task) => !normalizeWeekdays(task.enabled_weekdays).some((day) => windowWeekdays.includes(day)))) return { error: "每个子任务都需至少有一个与时间窗重叠的可做星期" };
-    if (windowType !== "custom") {
-        const allowed = windowType === "weekly" ? ["daily", "weekly"] : ["daily", "weekly", "monthly"];
-        if (tasks.some((task) => !allowed.includes(task.period))) return { error: windowType === "weekly" ? "每周任务集仅可包含每日或每周任务" : "每月任务集仅可包含每日、每周或每月任务" };
-        return { settlementMode, windowType, windowStart: null, windowEnd: null, windowWeekdays };
-    }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(windowStart) || !/^\d{4}-\d{2}-\d{2}$/.test(windowEnd) || windowStart > windowEnd) return { error: "时间窗日期范围无效" };
-    if (windowStart <= today) return { error: "时间窗开始日期必须从明天起" };
-    return { settlementMode, windowType, windowStart, windowEnd, windowWeekdays };
-}
 export async function handleParentRoutes(path, method, request, env, actor, url, ctx) {
+    const run = () => handleParentRoutesInner(path, method, request, env, actor, url, ctx);
+    if (!["GET", "HEAD"].includes(method) && /^\/(tasks|task-sets|task-set-settlements|task-submissions|rewards|reward-redemptions|achievements|feedback-templates)(\/|$)|^\/children\/[^\/]+\/feedback-events/.test(path)) {
+        try {
+            return await env.DB.transaction(async () => {
+                const result = await run();
+                if (result instanceof Response && !result.ok) throw result;
+                return result;
+            });
+        } catch (error) {
+            if (error instanceof Response) return error;
+            throw error;
+        }
+    }
+    return run();
+}
+async function handleParentRoutesInner(path, method, request, env, actor, url, ctx) {
     if (path === "/parent/report-settings" && method === "GET") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);
         return ok(await getParentReportContentSettings(env, a.id));
@@ -557,16 +533,16 @@ ORDER BY r.cost_points, r.created_at DESC`).bind(child.id, a.id).all(),
                 : `固定${item.points}分`;
             const required = item.is_required ? `；必做${item.required_count || 1}次，未达标扣${item.required_penalty_points || 0}分` : "";
             const remedy = item.is_required && item.required_remedy_enabled ? `；补救：${item.required_remedy_condition || "按要求完成"}，可挽回${item.required_remedy_points || 0}分/${item.required_remedy_deadline_hours || 24}小时` : "";
-            return `${periodText(item.period)}最多${item.limit_count || 1}次；${grading}${required}${remedy}`;
+            return `${periodText(item.period)}最多${item.limit_count || 1}次；${grading}${required}${remedy}；${submissionDeadlineText(item.period, normalizeTaskSubmissionDeadline(item.period,item.submission_deadline_json)) || "无提交截止"}`;
         };
         const rewardRule = (item) => [
             `${periodText(item.limit_period)}${item.limit_count ? `最多${item.limit_count}次` : ""}`,
             item.prerequisites ? `前置任务：${item.prerequisites}` : "",
             item.required_achievement ? `所需成就：${item.required_achievement}` : "",
         ].filter(Boolean).join("；");
-        const groupedTaskIds = new Set(taskSets.flatMap((set) => set.taskIds));
-        const setRows = taskSets.map((set) => [set.title, set.members.map((member) => member.title).join("、"), `${set.minPoints}${set.maxPoints !== set.minPoints ? `-${set.maxPoints}` : ""}分`, set.description || ""]);
-        const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(child.display_name)} 打印清单</title><style>${PRINT_A4_STYLE}</style></head><body><button onclick="window.print()">打印</button><h1>${escapeHtml(child.display_name)} 当前规则清单</h1><p>仅展示当前启用内容；导出时间：${escapeHtml(localTimeText(nowIso(), await timezoneOffsetMinutes(env)))}</p>${setRows.length ? `<h2>任务集</h2>${table(["任务集","子任务","每轮积分","说明"], setRows)}` : ""}<h2>任务目标</h2>${table(["任务","分类","规则与积分","可做星期","说明"], tasks.results.filter((item) => !groupedTaskIds.has(item.id)).map((item) => [item.title, item.category_name || "未分类", taskRule(item), weekdaysText(item.enabled_weekdays), item.description || ""]))}<h2>可兑换奖励</h2>${table(["奖励","所需积分","兑换规则","可兑换星期","说明"], rewards.results.map((item) => [item.title, item.cost_points, rewardRule(item), weekdaysText(item.redeem_weekdays), item.description || ""]))}<h2>行为约定</h2>${table(["类型","条款","积分","补救规则","说明"], feedbackTemplates.results.map((item) => [item.kind === "praise" ? "表扬" : "批评", item.title, `${item.kind === "praise" ? "+" : "-"}${Math.abs(Number(item.points || 0))}`, item.kind === "criticism" && item.is_remediable ? `${item.remedy_condition || "按要求补救"}；可挽回${item.remedy_points || 0}分；限时${item.remedy_deadline_hours || 24}小时` : "无", item.description || ""]))}</body></html>`;
+        const decisions = await pendingTaskSetDecisions(env,a.id);
+        const setRows = taskSets.map((set) => [set.title, set.members.map((member) => member.title).join("、"), `${set.minPoints}${set.maxPoints !== set.minPoints ? `-${set.maxPoints}` : ""}分`, set.settlementMode === "window" ? `时间窗结束统一结算；${set.windowType === "custom" ? set.windowStart + " 至 " + set.windowEnd : set.windowType === "weekly" ? "自然周" : "自然月"}；${weekdaysText(set.windowWeekdays)}；未达成由家长决定补发或作废${decisions.some((item) => item.task_set_id === set.id && item.child_id === child.id) ? "；有待决定周期" : ""}` : "各成员审核通过后逐轮统一计分", set.description || ""]);
+        const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(child.display_name)} 打印清单</title><style>${PRINT_A4_STYLE}</style></head><body><button onclick="window.print()">打印</button><h1>${escapeHtml(child.display_name)} 当前规则清单</h1><p>仅展示当前启用内容；导出时间：${escapeHtml(localTimeText(nowIso(), await timezoneOffsetMinutes(env)))}</p>${setRows.length ? `<h2>任务集</h2>${table(["任务集","子任务","积分范围","结算与窗口","说明"], setRows)}` : ""}<h2>任务目标</h2>${table(["任务","分类","规则与积分","可做星期","说明"], tasks.results.map((item) => [item.title, item.category_name || "未分类", taskRule(item), weekdaysText(item.enabled_weekdays), item.description || ""]))}<h2>可兑换奖励</h2>${table(["奖励","所需积分","兑换规则","核销星期","说明"], rewards.results.map((item) => [item.title, item.cost_points, rewardRule(item), weekdaysText(item.redeem_weekdays), item.description || ""]))}<h2>行为约定</h2>${table(["类型","条款","积分","补救规则","说明"], feedbackTemplates.results.map((item) => [item.kind === "praise" ? "表扬" : "批评", item.title, `${item.kind === "praise" ? "+" : "-"}${Math.abs(Number(item.points || 0))}`, item.kind === "criticism" && item.is_remediable ? `${item.remedy_condition || "按要求补救"}；可挽回${item.remedy_points || 0}分；限时${item.remedy_deadline_hours || 24}小时` : "无", item.description || ""]))}</body></html>`;
         const visibleHtml = [
             [reportSections.checklist.taskSets, /<h2>任务集<\/h2><table>[\s\S]*?<\/table>/],
             [reportSections.checklist.tasks, /<h2>任务目标<\/h2><table>[\s\S]*?<\/table>/],
@@ -872,17 +848,11 @@ VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             return ok((await env.DB.prepare("SELECT * FROM feedback_templates WHERE parent_id=? AND deleted_at IS NULL ORDER BY kind, created_at DESC").bind(a.id).all()).results);
         const input = await body(request);
         if (method === "POST") {
-            const kind = input.kind === "criticism" ? "criticism" : "praise";
-            const title = String(input.title || "").trim();
-            const err = validateInput(title, INPUT_RULES.title, "标题") || validateInput(input.points, INPUT_RULES.points, "积分");
-            if (err) return fail("BAD_REQUEST", err, 400);
-            const isRemediable = kind === "criticism" && input.isRemediable ? 1 : 0;
-            const remedyPoints = Math.max(0, Math.min(Number(input.points || 0), Number(input.remedyPoints || 0)));
-            const remedyDeadlineHours = Math.max(1, Number(input.remedyDeadlineHours || 24));
+            const { kind,title,points,isRemediable,remedyPoints,remedyDeadlineHours,remedyCondition } = normalizeFeedbackConfig(input);
             await env.DB.prepare(`INSERT INTO feedback_templates
 (id, parent_id, kind, title, description, points, icon_type, icon_value, is_active, is_remediable, remedy_condition, remedy_points, remedy_deadline_hours)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-                .bind(id(), a.id, kind, title, input.description || "", Number(input.points || 0), input.iconType || "emoji", input.iconValue || (kind === "praise" ? "✨" : "⚠️"), input.isActive === false ? 0 : 1, isRemediable, isRemediable ? String(input.remedyCondition || "").trim() : "", isRemediable ? remedyPoints : 0, isRemediable ? remedyDeadlineHours : 24)
+                .bind(id(), a.id, kind, title, input.description || "", points, input.iconType || "emoji", input.iconValue || (kind === "praise" ? "✨" : "⚠️"), input.isActive === false ? 0 : 1, isRemediable, remedyCondition, isRemediable ? remedyPoints : 0, isRemediable ? remedyDeadlineHours : 24)
                 .run();
             return ok(true);
         }
@@ -891,18 +861,12 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     if (feedbackPatch && method === "PATCH") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);
         const input = await body(request);
-        const kind = input.kind === "criticism" ? "criticism" : "praise";
-        const title = String(input.title || "").trim();
-        const err = validateInput(title, INPUT_RULES.title, "标题") || validateInput(input.points, INPUT_RULES.points, "积分");
-        if (err) return fail("BAD_REQUEST", err, 400);
+        const { kind,title,points,isRemediable,remedyPoints,remedyDeadlineHours,remedyCondition } = normalizeFeedbackConfig(input);
         const found = await env.DB.prepare("SELECT id FROM feedback_templates WHERE id=? AND parent_id=? AND deleted_at IS NULL").bind(feedbackPatch[1], a.id).first();
         if (!found)
             return fail("NOT_FOUND", "表扬或批评条款不存在", 404);
-        const isRemediable = kind === "criticism" && input.isRemediable ? 1 : 0;
-        const remedyPoints = Math.max(0, Math.min(Number(input.points || 0), Number(input.remedyPoints || 0)));
-        const remedyDeadlineHours = Math.max(1, Number(input.remedyDeadlineHours || 24));
         await env.DB.prepare("UPDATE feedback_templates SET kind=?, title=?, description=?, points=?, icon_type=?, icon_value=?, is_active=?, is_remediable=?, remedy_condition=?, remedy_points=?, remedy_deadline_hours=?, updated_at=? WHERE id=?")
-            .bind(kind, title, input.description || "", Number(input.points || 0), input.iconType || "emoji", input.iconValue || (kind === "praise" ? "✨" : "⚠️"), input.isActive === false ? 0 : 1, isRemediable, isRemediable ? String(input.remedyCondition || "").trim() : "", isRemediable ? remedyPoints : 0, isRemediable ? remedyDeadlineHours : 24, nowIso(), feedbackPatch[1])
+            .bind(kind, title, input.description || "", points, input.iconType || "emoji", input.iconValue || (kind === "praise" ? "✨" : "⚠️"), input.isActive === false ? 0 : 1, isRemediable, remedyCondition, isRemediable ? remedyPoints : 0, isRemediable ? remedyDeadlineHours : 24, nowIso(), feedbackPatch[1])
             .run();
         return ok(true);
     }
@@ -1108,18 +1072,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             await validateCategoryOwnership(env, a.id, input.categoryId);
             await ensureRequiredTaskSchema(env);
             const taskId = id();
-            const period = input.period || "daily";
-            const deadline = taskSubmissionDeadline(input, period);
-            if (deadline.error) return fail("BAD_REQUEST", deadline.error, 400);
-            const isRequired = period !== "once" && input.isRequired ? 1 : 0;
-            const requiredCount = isRequired ? Math.max(1, Number(input.requiredCount || 1)) : 0;
-            const requiredPenaltyPoints = isRequired ? Math.max(0, Number(input.requiredPenaltyPoints || 0)) : 0;
-            const requiredRemedy = taskRequiredRemedy(input, isRequired, requiredPenaltyPoints);
-            if (requiredRemedy.error) return fail("BAD_REQUEST", requiredRemedy.error, 400);
-            const grading = taskGrading(input);
-            if (grading.error) return fail("BAD_REQUEST", grading.error, 400);
+            const { period, limitCount, isRequired, requiredCount, requiredPenaltyPoints, requiredRemedyEnabled, requiredRemedyCondition, requiredRemedyPoints, requiredRemedyDeadlineHours, gradingMode, completionStandards: standards, submissionDeadline } = normalizeTaskConfig(input);
+            const requiredRemedy = { enabled: requiredRemedyEnabled, condition: requiredRemedyCondition, points: requiredRemedyPoints, deadlineHours: requiredRemedyDeadlineHours };
+            const grading = { gradingMode, standards };
+            const deadline = { value: JSON.stringify(submissionDeadline) };
+            await validateChildIds(env, a.id, input.childIds || []);
             await env.DB.prepare("INSERT INTO tasks (id, parent_id, category_id, title, description, period, point_type, points, icon_type, icon_value, limit_count, enabled_weekdays, is_active, is_required, required_count, required_penalty_points, required_remedy_enabled, required_remedy_condition, required_remedy_points, required_remedy_deadline_hours, grading_mode, completion_standards_json, submission_deadline_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                .bind(taskId, a.id, input.categoryId, title, input.description || "", period, "earn", Number(input.points || 0), input.iconType || "emoji", input.iconValue || "✅", Math.max(1, Number(input.limitCount || 1)), weekdayJson(input.enabledWeekdays || input.enabled_weekdays), input.isActive === false ? 0 : 1, isRequired, requiredCount, requiredPenaltyPoints, requiredRemedy.enabled, requiredRemedy.condition, requiredRemedy.points, requiredRemedy.deadlineHours, grading.gradingMode, JSON.stringify(grading.standards), deadline.value)
+                .bind(taskId, a.id, input.categoryId, title, input.description || "", period, "earn", Number(input.points || 0), input.iconType || "emoji", input.iconValue || "✅", limitCount, weekdayJson(input.enabledWeekdays || input.enabled_weekdays), input.isActive === false ? 0 : 1, isRequired, requiredCount, requiredPenaltyPoints, requiredRemedy.enabled, requiredRemedy.condition, requiredRemedy.points, requiredRemedy.deadlineHours, grading.gradingMode, JSON.stringify(grading.standards), deadline.value)
                 .run();
             await replaceAssignees(env, a.id, "task_assignees", "task_id", taskId, input.childIds || []);
             return ok(true);
@@ -1214,18 +1173,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         if (err) return fail("BAD_REQUEST", err, 400);
         await validateCategoryOwnership(env, a.id, input.categoryId);
         await ensureRequiredTaskSchema(env);
-        const period = input.period || "daily";
-        const deadline = taskSubmissionDeadline(input, period);
-        if (deadline.error) return fail("BAD_REQUEST", deadline.error, 400);
-        const isRequired = period !== "once" && input.isRequired ? 1 : 0;
-        const requiredCount = isRequired ? Math.max(1, Number(input.requiredCount || 1)) : 0;
-        const requiredPenaltyPoints = isRequired ? Math.max(0, Number(input.requiredPenaltyPoints || 0)) : 0;
-        const requiredRemedy = taskRequiredRemedy(input, isRequired, requiredPenaltyPoints);
-        if (requiredRemedy.error) return fail("BAD_REQUEST", requiredRemedy.error, 400);
-        const grading = taskGrading(input);
-        if (grading.error) return fail("BAD_REQUEST", grading.error, 400);
+        const { period, limitCount, isRequired, requiredCount, requiredPenaltyPoints, requiredRemedyEnabled, requiredRemedyCondition, requiredRemedyPoints, requiredRemedyDeadlineHours, gradingMode, completionStandards: standards, submissionDeadline } = normalizeTaskConfig(input);
+        const requiredRemedy = { enabled: requiredRemedyEnabled, condition: requiredRemedyCondition, points: requiredRemedyPoints, deadlineHours: requiredRemedyDeadlineHours };
+        const grading = { gradingMode, standards };
+        const deadline = { value: JSON.stringify(submissionDeadline) };
+        await validateChildIds(env, a.id, input.childIds || []);
         await env.DB.prepare("UPDATE tasks SET category_id=?, title=?, description=?, period=?, point_type=?, points=?, icon_type=?, icon_value=?, limit_count=?, enabled_weekdays=?, is_active=?, is_required=?, required_count=?, required_penalty_points=?, required_remedy_enabled=?, required_remedy_condition=?, required_remedy_points=?, required_remedy_deadline_hours=?, grading_mode=?, completion_standards_json=?, submission_deadline_json=?, updated_at=? WHERE id=?")
-            .bind(input.categoryId, title, input.description || "", period, "earn", Number(input.points || 0), input.iconType || "emoji", input.iconValue || "✅", Math.max(1, Number(input.limitCount || 1)), weekdayJson(input.enabledWeekdays || input.enabled_weekdays), input.isActive === false ? 0 : 1, isRequired, requiredCount, requiredPenaltyPoints, requiredRemedy.enabled, requiredRemedy.condition, requiredRemedy.points, requiredRemedy.deadlineHours, grading.gradingMode, JSON.stringify(grading.standards), deadline.value, nowIso(), taskPatch[1])
+            .bind(input.categoryId, title, input.description || "", period, "earn", Number(input.points || 0), input.iconType || "emoji", input.iconValue || "✅", limitCount, weekdayJson(input.enabledWeekdays || input.enabled_weekdays), input.isActive === false ? 0 : 1, isRequired, requiredCount, requiredPenaltyPoints, requiredRemedy.enabled, requiredRemedy.condition, requiredRemedy.points, requiredRemedy.deadlineHours, grading.gradingMode, JSON.stringify(grading.standards), deadline.value, nowIso(), taskPatch[1])
             .run();
         await replaceAssignees(env, a.id, "task_assignees", "task_id", taskPatch[1], input.childIds || []);
         return ok(true);
@@ -1255,13 +1209,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             return ok(await listWithAssignees(env, "rewards", a.id));
         const input = await body(request);
         if (method === "POST") {
-            const title = String(input.title || "").trim();
-            const err = validateInput(title, INPUT_RULES.title, "标题") || validateInput(input.costPoints, INPUT_RULES.costPoints, "积分") || validateInput(input.limitCount, INPUT_RULES.limitCount, "次数限制")
-                || validateEnum(input.limitPeriod || "daily", ["none", "daily", "weekly", "monthly", "once"], "限制周期")
-                || validateEnum(input.iconType || "emoji", ["emoji", "gallery_image"], "图标类型")
-                || (input.stock !== undefined && input.stock !== null ? validateInput(input.stock, INPUT_RULES.stock, "库存") : null);
-            if (err) return fail("BAD_REQUEST", err, 400);
+            const { title, costPoints, stock, limitPeriod, limitCount } = normalizeRewardConfig(input);
             await ensureRewardOnceSchema(env);
+            await validateChildIds(env, a.id, input.childIds || []);
+            await validateTaskIds(env, a.id, (input.prerequisites || []).map((p) => p.taskId || p.task_id));
             const rewardId = id();
             const requiredAchievementId = input.requiredAchievementId || input.required_achievement_id || "";
             if (requiredAchievementId) {
@@ -1272,7 +1223,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
                     return fail("NOT_FOUND", "成就称号不存在", 404);
             }
             await env.DB.prepare("INSERT INTO rewards (id, parent_id, title, description, cost_points, stock, limit_period, limit_count, redeem_weekdays, icon_type, icon_value, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                .bind(rewardId, a.id, title, input.description || "", Number(input.costPoints || 0), input.stock ?? null, input.limitPeriod || "daily", input.limitPeriod === "once" ? 1 : input.limitCount ?? 1, weekdayJson(input.redeemWeekdays || input.redeem_weekdays), input.iconType || "emoji", input.iconValue || "🎁", input.isActive === false ? 0 : 1)
+                .bind(rewardId, a.id, title, input.description || "", costPoints, stock, limitPeriod, limitCount, weekdayJson(input.redeemWeekdays || input.redeem_weekdays), input.iconType || "emoji", input.iconValue || "🎁", input.isActive === false ? 0 : 1)
                 .run();
             await replaceAssignees(env, a.id, "reward_assignees", "reward_id", rewardId, input.childIds || []);
             await replaceRewardPrerequisites(env, a.id, rewardId, input.prerequisites || []);
@@ -1290,17 +1241,12 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             .first();
         if (!reward)
             return fail("NOT_FOUND", "奖励不存在", 404);
-        const title = String(input.title || "").trim();
-        const err = validateInput(title, INPUT_RULES.title, "标题") || validateInput(input.costPoints, INPUT_RULES.costPoints, "积分") || validateInput(input.limitCount, INPUT_RULES.limitCount, "次数限制")
-            || validateEnum(input.limitPeriod || "daily", ["none", "daily", "weekly", "monthly", "once"], "限制周期")
-            || validateEnum(input.iconType || "emoji", ["emoji", "gallery_image"], "图标类型")
-            || (input.stock !== undefined && input.stock !== null ? validateInput(input.stock, INPUT_RULES.stock, "库存") : null);
-        if (err) return fail("BAD_REQUEST", err, 400);
+        const { title, costPoints, stock, limitPeriod, limitCount } = normalizeRewardConfig(input);
         const requiredAchievementId = input.requiredAchievementId || input.required_achievement_id || "";
         if (!(await replaceRewardAchievementRequirement(env, a.id, rewardPatch[1], requiredAchievementId)))
             return fail("NOT_FOUND", "成就称号不存在", 404);
         await env.DB.prepare("UPDATE rewards SET title=?, description=?, cost_points=?, stock=?, limit_period=?, limit_count=?, redeem_weekdays=?, icon_type=?, icon_value=?, is_active=?, updated_at=? WHERE id=?")
-            .bind(title, input.description || "", Number(input.costPoints || 0), input.stock ?? null, input.limitPeriod || "daily", input.limitPeriod === "once" ? 1 : input.limitCount ?? 1, weekdayJson(input.redeemWeekdays || input.redeem_weekdays), input.iconType || "emoji", input.iconValue || "🎁", input.isActive === false ? 0 : 1, nowIso(), rewardPatch[1])
+            .bind(title, input.description || "", costPoints, stock, limitPeriod, limitCount, weekdayJson(input.redeemWeekdays || input.redeem_weekdays), input.iconType || "emoji", input.iconValue || "🎁", input.isActive === false ? 0 : 1, nowIso(), rewardPatch[1])
             .run();
         await replaceAssignees(env, a.id, "reward_assignees", "reward_id", rewardPatch[1], input.childIds || []);
         await replaceRewardPrerequisites(env, a.id, rewardPatch[1], input.prerequisites || []);
@@ -1388,7 +1334,7 @@ WHERE id=?`)
         const reviewNote = selectedStandard ? `任务审核通过：${selectedStandard.label}` : "任务审核通过";
         let settlement = null;
         await env.DB.transaction(async () => {
-            await env.DB.prepare("UPDATE task_submissions SET status=?, reviewed_at=?, review_note=?, approved_points=? WHERE id=?")
+            await env.DB.prepare("UPDATE task_submissions SET status=?, reviewed_at=?, review_note=?, approved_points=? WHERE id=? AND status='pending'")
                 .bind(status, nowIso(), input.note || "", status === "approved" ? awardedPoints : null, sub.id).run();
             if (status === "approved") {
                 if (sub.task_set_id) {
@@ -1397,13 +1343,7 @@ WHERE id=?`)
                     await env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key, note, actor_type, actor_id, actor_label_snapshot) VALUES (?, ?, ?, ?, 'task', ?, ?, ?, ?, ?, ?)")
                         .bind(id(), sub.child_id, a.id, signedPoints(sub.point_type, awardedPoints), sub.id, sub.period_key, reviewNote, audit.type, audit.id, audit.label).run();
                 }
-                await env.DB.prepare(`INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key, note, actor_type, actor_id, actor_label_snapshot)
-SELECT ?, p.child_id, p.parent_id, p.penalty_points, 'task_required_penalty', p.task_id, p.period_key, '跨周期审核通过，退回必做扣分', ?, ?, ?
-FROM task_required_penalties p
-WHERE p.task_id=? AND p.child_id=? AND p.parent_id=? AND p.period_key=? AND p.penalty_points>0
-  AND (SELECT COUNT(*) FROM task_submissions WHERE task_id=p.task_id AND child_id=p.child_id AND parent_id=p.parent_id AND period_key=p.period_key AND status='approved') >= p.required_count
-  AND NOT EXISTS (SELECT 1 FROM point_ledger WHERE child_id=p.child_id AND parent_id=p.parent_id AND source_type='task_required_penalty' AND source_id=p.task_id AND period_key=p.period_key AND amount>0)`)
-                    .bind(id(), audit.type, audit.id, audit.label, sub.task_id, sub.child_id, a.id, sub.period_key).run();
+                await reverseRequiredPenalty(env, { ...sub, parent_id: a.id }, audit);
             }
             await env.DB.prepare("UPDATE notifications SET read_at=? WHERE recipient_type='user' AND recipient_id=? AND related_type='task_submission' AND related_id=? AND read_at IS NULL")
                 .bind(nowIso(), a.id, sub.id).run();
@@ -1442,7 +1382,7 @@ WHERE p.task_id=? AND p.child_id=? AND p.parent_id=? AND p.period_key=? AND p.pe
             const offset = await timezoneOffsetMinutes(env);
             if (!isWeekdayAllowed(redemption.redeem_weekdays, undefined, offset))
                 return fail("REDEEM_WEEKDAY_BLOCKED", "今天不是该奖励允许核销的周几", 409);
-            await env.DB.prepare("UPDATE reward_redemptions SET status='redeemed', redeemed_at=? WHERE id=?").bind(nowIso(), redemption.id).run();
+            await env.DB.prepare("UPDATE reward_redemptions SET status='redeemed', redeemed_at=? WHERE id=? AND status='pending'").bind(nowIso(), redemption.id).run();
         }
         else {
             const existingCancel = await env.DB.prepare("SELECT id FROM point_ledger WHERE source_type='reward_cancel' AND source_id=?").bind(redemption.id).first();
@@ -1450,9 +1390,9 @@ WHERE p.task_id=? AND p.child_id=? AND p.parent_id=? AND p.period_key=? AND p.pe
                 return fail("DUPLICATE_LEDGER", "该兑换已取消，不能重复退分", 409);
             const cancelLedgerId = id();
             await env.DB.batch([
-                env.DB.prepare("UPDATE reward_redemptions SET status='cancelled', cancelled_at=? WHERE id=?").bind(nowIso(), redemption.id),
+                env.DB.prepare("UPDATE reward_redemptions SET status='cancelled', cancelled_at=? WHERE id=? AND status='pending'").bind(nowIso(), redemption.id),
                 env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key, note, actor_type, actor_id, actor_label_snapshot) VALUES (?, ?, ?, ?, 'reward_cancel', ?, ?, ?, ?, ?, ?)")
-                    .bind(cancelLedgerId, redemption.child_id, a.id, Number(redemption.cost_points), redemption.id, redemption.period_key, "取消兑换退回", audit.type, audit.id, audit.label)
+                    .bind(cancelLedgerId, redemption.child_id, a.id, await redemptionChargedPoints(env, redemption), redemption.id, redemption.period_key, "取消兑换退回", audit.type, audit.id, audit.label)
             ]);
             await recalcAchievements(env, a.id, redemption.child_id);
         }

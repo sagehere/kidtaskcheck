@@ -4,6 +4,8 @@
 
 本项目现在是 Docker 优先部署的 Node.js + React + SQLite 应用。
 
+使用说明见 [用户手册](USER_MANUAL.md)，维护入口见 [项目索引](docs/ai/PROJECT_INDEX.md)，已知业务问题见 [业务审计](docs/ai/BUSINESS_AUDIT.md)。
+
 ## 项目组成
 
 - 前端：React 19 + Vite。
@@ -249,11 +251,15 @@ docker compose ps
 
 ```bash
 mkdir -p backups
-docker compose exec app node -e "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync('/app/data/taskcheck.sqlite'); db.exec(\"VACUUM INTO '/app/data/backup.sqlite'\"); db.close();"
-cp data/backup.sqlite backups/taskcheck-$(date +%F).sqlite
+backup_name="taskcheck-$(date +%Y%m%d-%H%M%S).sqlite"
+docker compose exec -T app node --input-type=module -e 'import { DatabaseSync } from "node:sqlite"; const db = new DatabaseSync("/app/data/taskcheck.sqlite"); db.prepare("VACUUM INTO ?").run("/app/data/" + process.argv[1]); db.close();' "$backup_name"
+# 仅在上一步成功后复制备份
+cp "data/$backup_name" "backups/$backup_name"
 ```
 
 建议定期把 `backups` 目录复制到服务器外部保存。
+
+以上命令用于 Linux/Bash，文件名必须未被使用；若同一秒内重复运行，换一个文件名。恢复时先停止应用和独立调度进程，将原 data 目录另存保留，再把备份放入新建 data 目录并命名为 taskcheck.sqlite，最后重启。不要把旧数据库的 WAL/SHM 文件与恢复文件混用。
 
 不要把 `data/`、`backups/`、SQLite 数据库文件、日志文件提交到 Git。
 
@@ -267,13 +273,7 @@ migration failed: 0002_limits_and_repeat_submissions.sql: duplicate column name:
 
 意思是数据库表结构里已经有 `tasks.limit_count` 字段，但迁移记录表 `__vps_migrations` 缺少 `0002` 记录。不要直接删除数据库，除非你确定要清空所有本地数据。
 
-先备份数据库：
-
-```bash
-mkdir -p backups
-docker compose exec app node -e "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync('/app/data/taskcheck.sqlite'); db.exec(\"VACUUM INTO '/app/data/repair-before-0002.sqlite'\"); db.close();"
-cp data/repair-before-0002.sqlite backups/taskcheck-repair-before-0002-$(date +%F-%H%M%S).sqlite
-```
+先按上面的[数据备份](#数据备份)生成并另存备份。
 
 再运行修复脚本：
 
@@ -288,6 +288,8 @@ docker compose logs --tail=80 app
 ## 本地开发
 
 如果你要在自己电脑上开发代码，而不是部署服务器，可以使用下面的命令。
+
+使用 Node.js 24，与 Dockerfile 保持一致；后端使用内置 node:sqlite。
 
 ```bash
 npm install

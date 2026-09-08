@@ -1,3 +1,5 @@
+import { historicalActivityIncomplete } from "../utils.js";
+import { redemptionChargedPoints } from "../utils.js";
 import { periodKey } from "../../../src/lib/domain.js";
 import { ok, fail, body, id, nowIso, requireRole, timezoneOffsetMinutes, timezoneLabel, settingNumber, recalcAchievements, notificationRecipient, withNotificationSources, childIdsForParent, withLedgerSources, balancesForChildren, frozenPointsForChildren, listConfig, importConfig, ensureRewardOnceSchema, notify, actorAudit, DAY_MS, listConfigGroups, createConfigGroup, renameConfigGroup, refreshConfigGroupSnapshot, activateConfigGroup, deleteConfigGroup, clearCurrentConfig, ensureRequiredTaskSchema, ensureTaskSetSchema, pendingTaskSetDecisions, taskSetProgress } from "../utils.js";
 import { ensureCriticismRemedySchema, settleExpiredCriticismFreezes, activeRemedyItemsForChildren } from "../utils.js";
@@ -47,6 +49,22 @@ WHERE id=? AND freeze_status='frozen'`)
 }
 
 export async function handleSharedRoutes(path, method, request, env, actor, url) {
+    const run = () => handleSharedRoutesInner(path, method, request, env, actor, url);
+    if (!["GET", "HEAD"].includes(method) && /^\/(config|config-groups|reward-redemptions|feedback-events|task-required-penalties)(\/|$)/.test(path)) {
+        try {
+            return await env.DB.transaction(async () => {
+                const result = await run();
+                if (result instanceof Response && !result.ok) throw result;
+                return result;
+            });
+        } catch (error) {
+            if (error instanceof Response) return error;
+            throw error;
+        }
+    }
+    return run();
+}
+async function handleSharedRoutesInner(path, method, request, env, actor, url) {
     if (path === "/notifications" && method === "GET") {
         const a = requireRole(actor, ["parent", "parent_delegate", "child"]);
         const recipient = notificationRecipient(a);
@@ -92,7 +110,7 @@ LIMIT 50`)
             .all()).results.map((child) => [child.id, child.display_name]));
         const assigneeNames = (item) => (item.assignees || []).map((childId) => childNames.get(childId)).filter(Boolean);
         return ok({
-            version: 4,
+            version: 5,
             exportedAt: nowIso(),
             categories: config.categories.map((item) => ({
                 name: item.name,
@@ -101,6 +119,10 @@ LIMIT 50`)
                 is_system: item.is_system
             })),
             tasks: config.tasks.map((item) => ({
+                is_active: item.is_active,
+                ref: item.id,
+                grading_mode: item.grading_mode,
+                completion_standards_json: item.completion_standards_json,
                 title: item.title,
                 description: item.description,
                 category_name: categoryNames.get(item.category_id) || "",
@@ -131,9 +153,10 @@ LIMIT 50`)
                 window_start: item.windowStart || item.window_start || null,
                 window_end: item.windowEnd || item.window_end || null,
                 window_weekdays: item.windowWeekdays || item.window_weekdays || [],
-                members: (item.members || []).map((member) => ({ title: member.title, period: config.tasks.find((task) => task.id === member.task_id)?.period || "daily" }))
+                members: (item.members || []).map((member) => ({ task_ref: member.task_id, title: member.title, period: config.tasks.find((task) => task.id === member.task_id)?.period || "daily" }))
             })),
             rewards: config.rewards.map((item) => ({
+                is_active: item.is_active,
                 title: item.title,
                 description: item.description,
                 cost_points: item.cost_points,
@@ -142,7 +165,9 @@ LIMIT 50`)
                 limit_count: item.limit_count,
                 redeem_weekdays: item.redeem_weekdays,
                 prerequisites: (item.prerequisites || []).map((prerequisite) => ({
-                    ...prerequisite,
+                    required_count: prerequisite.required_count,
+                    task_ref: prerequisite.task_id,
+                    task_period: config.tasks.find((task) => task.id === prerequisite.task_id)?.period,
                     task_title: taskNames.get(prerequisite.task_id) || prerequisite.title || ""
                 })),
                 required_achievement_title: item.requiredAchievementTitle,
@@ -151,6 +176,7 @@ LIMIT 50`)
                 icon_value: item.icon_value
             })),
             achievements: config.achievements.map((item) => ({
+                is_active: item.is_active,
                 title: item.title,
                 description: item.description,
                 metric: item.metric,
@@ -159,14 +185,16 @@ LIMIT 50`)
                 window_type: item.window_type || "all_time",
                 window_start: item.window_start,
                 window_end: item.window_end,
-                target_task_id: item.target_task_id,
+                target_task_ref: item.target_task_id,
+                target_task_period: config.tasks.find((task) => task.id === item.target_task_id)?.period,
                 target_task_title: taskNames.get(item.target_task_id) || "",
-                target_category_id: item.target_category_id,
+
                 target_category_name: categoryNames.get(item.target_category_id) || "",
                 icon_type: item.icon_type,
                 icon_value: item.icon_value
             })),
             feedbackTemplates: config.feedbackTemplates.map((item) => ({
+                is_active: item.is_active,
                 kind: item.kind,
                 title: item.title,
                 description: item.description,
@@ -246,7 +274,7 @@ WHERE pl.id=? AND pl.parent_id=? AND c.parent_id=? AND pl.source_type IN ('prais
         await env.DB.batch([
             env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key, note, retention_until, actor_type, actor_id, actor_label_snapshot, effective_amount) VALUES (?, ?, ?, ?, 'feedback_recall', ?, NULL, ?, ?, ?, ?, ?, ?)")
                 .bind(recallId, row.child_id, a.id, recallAmount, row.id, `${label}撤回冲正`, retentionUntil, audit.type, audit.id, audit.label, recallAmount),
-            env.DB.prepare("UPDATE point_ledger SET revoked_at=?, revoke_ledger_id=?, retention_until=? WHERE id=?")
+            env.DB.prepare("UPDATE point_ledger SET revoked_at=?, revoke_ledger_id=?, retention_until=? WHERE id=? AND revoked_at IS NULL")
                 .bind(now, recallId, retentionUntil, row.id),
             env.DB.prepare("UPDATE notifications SET title=?, body=?, read_at=COALESCE(read_at, ?) WHERE related_type='point_ledger' AND related_id=?")
                 .bind(`${label}已撤回`, "家长已撤回这条反馈，积分已恢复。", now, row.id)
@@ -293,10 +321,10 @@ WHERE pl.id=? AND pl.parent_id=? AND c.parent_id=? AND pl.source_type IN ('prais
         const retentionUntil = new Date(Date.now() + shortDays * DAY_MS).toISOString();
         const refundLedgerId = id();
         await env.DB.batch([
-            env.DB.prepare("UPDATE reward_redemptions SET status='cancelled', cancelled_at=?, refunded_at=?, retention_until=? WHERE id=?")
+            env.DB.prepare("UPDATE reward_redemptions SET status='cancelled', cancelled_at=?, refunded_at=?, retention_until=? WHERE id=? AND status='redeemed'")
                 .bind(now, now, retentionUntil, redemption.id),
             env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key, note, retention_until, actor_type, actor_id, actor_label_snapshot) VALUES (?, ?, ?, ?, 'reward_refund', ?, ?, ?, ?, ?, ?, ?)")
-                .bind(refundLedgerId, redemption.child_id, a.id, Number(redemption.cost_points), redemption.id, redemption.period_key, "奖励退还积分", retentionUntil, audit.type, audit.id, audit.label)
+                .bind(refundLedgerId, redemption.child_id, a.id, await redemptionChargedPoints(env, redemption), redemption.id, redemption.period_key, "奖励退还积分", retentionUntil, audit.type, audit.id, audit.label)
         ]);
         await recalcAchievements(env, a.id, redemption.child_id);
         await notify(env, {
@@ -337,7 +365,7 @@ WHERE pl.id=? AND pl.parent_id=? AND c.parent_id=? AND pl.source_type IN ('prais
             return fail("FORBIDDEN", "没有权限查看该孩子积分", 403);
         const offset = await timezoneOffsetMinutes(env);
         const rows = (await env.DB.prepare("SELECT * FROM point_ledger WHERE child_id=? ORDER BY datetime(created_at) DESC, created_at DESC, id DESC LIMIT 100").bind(childId).all()).results;
-        return ok({ timezoneOffsetMinutes: offset, timezoneLabel: timezoneLabel(offset), items: await withLedgerSources(env, rows, offset) });
+        return ok({ historyIncomplete: await historicalActivityIncomplete(env,a.role === "child" ? a.parent_id : a.id,childId), timezoneOffsetMinutes: offset, timezoneLabel: timezoneLabel(offset), items: await withLedgerSources(env, rows, offset) });
     }
     if (path === "/dashboard/parent" && method === "GET") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);

@@ -37,7 +37,7 @@ export type FeedbackEvent = Record<string, any> & {
   remedied_at?: string | null;
   settled_at?: string | null;
 };
-export type LedgerResponse = { items: LedgerRow[]; timezoneOffsetMinutes: number; timezoneLabel: string };
+export type LedgerResponse = { historyIncomplete?: boolean; items: LedgerRow[]; timezoneOffsetMinutes: number; timezoneLabel: string };
 export type SystemSettings = { timezoneOffsetMinutes: number; timezoneLabel: string };
 export type SystemErrorLog = {
   id: string;

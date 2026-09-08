@@ -1,6 +1,8 @@
 # FEATURE_INDEX
 
-最近更新：2026-08-21
+最近更新：2026-09-08
+
+已确认实现缺陷与产品建议见 [BUSINESS_AUDIT](BUSINESS_AUDIT.md)。下面的“注意事项”包含目标约束，不代表所有边界场景均已正确实现。
 
 本文件按“用户可感知功能”组织维护入口。P0 是默认必须读取文件；P1 是实现跨界或需要上下文时再读；P2 是 schema、测试、部署或高风险排查时谨慎读取。
 
@@ -12,8 +14,10 @@
 - 修改注意事项：导航仅重组已有 UI 入口，不能变更 API、账本、审核、补救、任务集或 AI 队列语义；孩子仓库仍按需加载；家长 AI 草稿仍只在设置页初始化，不能被轮询覆盖；移动端底部导航必须为内容预留安全区。
 - 规则页默认展示现有配置；新增任务、奖励、成就和反馈条款使用原生 details 按需展开，保留全部原有表单和校验。
 - 家长端首屏仅加载待办所需数据；规则与设置数据在进入对应工作区时加载，变更后刷新当前工作区。
-- 最近更新时间：2026-08-26
+- 最近更新时间：2026-09-07
 
+
+- 2026-09-07：规则页网格使用 minmax(0, 1fr)，面板和表单字段允许收缩，任务集长名称换行；移动端不使用横向裁剪隐藏布局溢出。验证见 BUSINESS_AUDIT 的布局验收。
 
 ## 1. 登录、会话与角色入口
 
@@ -48,7 +52,7 @@
 - P0：`src/ParentApp.tsx`、`src/components/Shell.tsx`、`server/api/routes/parent.js`、`server/api/routes/shared.js`
 - P1：`server/api/utils.js`、`src/types/api.ts`、`src/ChildApp.tsx`
 - P2：`migrations/0001_initial.sql`、`migrations/0003_notifications.sql`、`migrations/0013_concurrency_idempotency.sql`、`tests/concurrency.test.ts`、`tests/notifications.test.ts`
-- 主要调用链：`ParentApp.review`/`Shell.quickAction` -> `/task-submissions/:id/review`; `ParentApp.finishRedemption`/`Shell.quickAction` -> `/reward-redemptions/:id/redeem|cancel`; 后端写账本和通知后刷新完整配置，空闲轮询只刷新 `/dashboard/parent`。
+- 主要调用链：`ParentApp.review`/`Shell.quickAction` -> `/task-submissions/:id/review`; `ParentApp.finishRedemption`/`Shell.quickAction` -> `/reward-redemptions/:id/redeem|cancel`; 操作后刷新基础数据和当前工作区，空闲轮询只刷新 `/dashboard/parent`。
 - 相关状态：`task_submissions`、`reward_redemptions`、`point_ledger`、`notifications`
 - 相关接口：`PATCH /api/task-submissions/:id/review`、`PATCH /api/reward-redemptions/:id/redeem`、`PATCH /api/reward-redemptions/:id/cancel`、`GET /api/dashboard/parent`
 - 修改注意事项：审核和兑换需要幂等/并发保护；积分余额只从 `point_ledger` 汇总；通知快捷处理要同步标记已读和刷新；`grading_mode=completion` 的任务审核必须从家长待办选择 `completion_standards_json` 中的文字标准，不能走通知中心无档位快捷通过；必做任务跨周期审核通过时，只有历史周期累计通过次数达到 `task_required_penalties.required_count` 才退回实际 `penalty_points`，驳回或仍未达标保留扣分，同一任务/儿童/周期只退一次。
@@ -57,20 +61,20 @@
 ## 4. 孩子账号、协同管理与家长资料
 
 - 功能说明：家长创建/编辑/归档孩子账号，设置孩子 AI/demographic 字段和昨日表现回顾开关/阅读时间，维护协同管理账号和操作称谓。
-- 用户入口：家长“孩子/设置”相关区域。
+- 用户入口：家长“家庭/设置”相关区域。
 - P0：`src/ParentApp.tsx`、`server/api/routes/parent.js`、`server/api/utils.js`
 - P1：`src/types/api.ts`、`src/App.tsx`、`src/components/Shell.tsx`
 - P2：`migrations/0001_initial.sql`、`migrations/0011_ai_service_and_child_fields.sql`、`migrations/0020_parent_delegates_operator_cartoon_jobs.sql`、`migrations/0034_child_daily_review_settings.sql`、`tests/api.test.ts`、`tests/cross-family.test.ts`
 - 主要调用链：`ParentApp.load` -> `/children`、`/parent/delegates`; `saveChild/toggleChild/deleteChild` -> `/children/:id`; delegate create/update/delete -> `/parent/delegates`
 - 相关状态：`children`、`users`、`parent_delegates`、`operator_label`、`ai_enabled`、`gender`、`birth_date`、`daily_review_enabled`、`daily_review_seconds`
 - 相关接口：`GET/POST /api/children`、`PATCH/DELETE /api/children/:id`、`GET/POST /api/parent/delegates`、`PATCH/DELETE /api/parent/delegates/:id`、`PATCH /api/parent/profile`
-- 修改注意事项：跨家庭查询必须 SQL 层过滤 `parent_id`；归档优先软删除；协同管理权限边界待确认；昨日表现回顾按儿童独立配置，阅读时间为 0–300 的整数秒，关闭后立即解除儿童端遮罩和写操作拦截。
+- 修改注意事项：跨家庭查询必须 SQL 层过滤 `parent_id`；归档优先软删除；协同账号以所属家长 ID 访问家庭业务；账号管理 /parent/delegates 仅主家长可用；其他允许 parent_delegate 的路由复用家庭权限；昨日表现回顾按儿童独立配置，阅读时间为 0–300 的整数秒，关闭后立即解除儿童端遮罩和写操作拦截。
 - 最近更新时间：2026-08-15
 
 ## 5. 任务与分类配置
 
 - 功能说明：家长维护任务分类、任务规则、分配孩子、周期限制、星期限制、展示图标和按完成程度给分标准。每日、周、月、一次性任务可设置可选提交截止时间：每日按时分且次日零点解锁，周按星期和时分、月按日期和时分（短月按月末）、一次性按完整日期时间；过期后儿童端禁止新提交，周期任务显示至下一周期的解锁倒计时，一次性显示已截止；家长可在待处理页按孩子和任务解除当前周期提交截止时间或撤销解除，解除仅跳过截止校验、不跳过星期和次数限制，周期任务到下一周期自动失效，一次性任务持续到撤销。已设置截止时间的儿童任务卡按系统时区显示截止时刻和秒级剩余倒计时。Emoji vendor 数据仅在 `EmojiSelect` 打开选择器时动态加载。支持必做任务配置：设置必做次数和未达标扣分，周期结束后由后端幂等结算；可为必做扣分设置补救条件、可挽回积分和小时期限，扣分时先冻结可用积分，家长确认后结算未挽回部分，超时则正式扣除；新建/修改后的任务不补扣上一周期；家长可在待处理页为孩子的必做任务当前周期豁免一次扣分，已豁免的当前周期任务在家长豁免面板和孩子任务显示中标记“已豁免”。现有任务列表中显示必做和截止规则摘要。
-- 用户入口：家长设置/配置区域中的任务和分类表单。
+- 用户入口：家长“规则”页任务配置、新建任务及任务分类设置弹窗。
 - P0：`src/ParentApp.tsx`、`server/api/routes/parent.js`、`src/lib/domain.ts`、`src/lib/domain.js`
 - P1：`server/api/utils.js`、`src/types/api.ts`、`src/components/EmojiSelect.tsx`
 - P2：`migrations/0001_initial.sql`、`migrations/0002_limits_and_repeat_submissions.sql`、`migrations/0005_feedback_templates_and_timezone.sql`、`migrations/0009_weekdays_rewards_warehouse.sql`、`migrations/0022_required_tasks.sql`、`migrations/0030_required_task_penalty_remedies.sql`、`migrations/0031_task_submission_deadlines.sql`、`migrations/0032_task_submission_deadline_exemptions.sql`、`tests/domain.test.ts`、`tests/api.test.ts`、`tests/ledger.test.ts`
@@ -96,7 +100,7 @@
 ## 7. 成就规则
 
 - 功能说明：家长维护成就、解锁规则、目标任务/分类/时间窗口和成就关联奖励；孩子可隐藏/展示已解锁称号。
-- 用户入口：家长设置/配置区域中的成就表单，孩子端成就展示。
+- 用户入口：家长“规则”页中的成就表单，孩子端成就展示。
 - P0：`src/ParentApp.tsx`、`server/api/routes/parent.js`、`src/lib/appHelpers.ts`
 - P1：`server/api/utils.js`、`src/types/api.ts`、`src/ChildApp.tsx`
 - P2：`migrations/0001_initial.sql`、`migrations/0006_achievement_rules.sql`、`migrations/0007_achievement_category_rules.sql`、`migrations/0009_weekdays_rewards_warehouse.sql`、`tests/api.test.ts`
@@ -109,7 +113,7 @@
 ## 8. 表扬批评、补救与反馈召回
 
 - 功能说明：家长维护反馈模板，对孩子记录表扬/批评，支持召回和可补救批评。
-- 用户入口：家长设置中的反馈模板、孩子管理中的反馈记录入口。
+- 用户入口：家长“规则”页中的反馈模板、孩子管理中的反馈记录入口。
 - P0：`src/ParentApp.tsx`、`server/api/routes/parent.js`、`server/api/routes/shared.js`
 - P1：`server/api/utils.js`、`src/types/api.ts`、`src/ChildApp.tsx`
 - P2：`migrations/0005_feedback_templates_and_timezone.sql`、`migrations/0010_retention_reports_feedback_recall.sql`、`migrations/0021_remediable_criticism_daily_greeting_checklist_images.sql`、`tests/api.test.ts`、`tests/ledger.test.ts`
@@ -132,13 +136,15 @@
 - 修改注意事项：孩子提交任务要防重复；冻结/有效积分展示要和账本一致；`/dashboard/child` 返回 AI 缓存问候与刷新等待标记，孩子端不再重复请求 summary；儿童面板首个 dashboard 响应前只显示通用加载状态，只有响应中的 `dailyReview` 为对象时才显示回顾弹窗，已签收返回 `null` 时不得先渲染回顾占位；任务卡的 `deadlineAt` 用于浏览器本地秒级倒计时，`localDeadlineAt` 必须由后端按系统时区格式化，不能使用设备时区重算截止时刻；`submissionDeadlineExempted` 只跳过当前周期截止校验，不能跳过任务星期或次数限制；AI 问候只展示缓存状态，不应在孩子端暴露生成触发逻辑；孩子面板每日寄语显示上限为 200 个字符；必做任务排序在前端完成，不改变后端查询顺序；任务墙日程表显示只改变前端组织方式，不改变任务提交/审核/积分流程；任务墙时段标题旁时间文本使用约两格字符间距紧邻展示，计划富文本仅在非空时显示在任务卡片上方；`.required-card::before` 覆盖默认渐变色为琥珀/红色；当前周期 0 分豁免记录在任务墙和日程任务卡显示绿色底色的“已豁免”；`requiredPenaltyRemedies` 与批评补救共用待补救展示，孩子不能自行确认。
 - 最近更新时间：2026-08-16
 
+- 2026-09-01：儿童普通任务墙支持按儿童账号保存的长按拖动排序。排序仅在任务集各自分组和未分组区域内生效，必做任务始终优先；置顶区与日程表显示保持原有顺序。/child-task-wall-order 只允许当前儿童提交已分配的有效任务 ID，/dashboard/child 任务新增 wallSortOrder。
+
 ## 10. 积分账本、报表、打印与归档
 
 - 功能说明：家长/孩子查看积分账本，家长导出当前启用规则清单和已完成周/月成长报告，系统保留活动归档。周/月报统一展示已审核通过率、上期对比、行动项、任务实际积分、积分来源、奖励/反馈/成就和当前日程模板参考。
 - 用户入口：家长孩子卡片中的账本/打印/报表按钮，孩子积分账本；周/月报表与打印输出包含日程计划并适配 A4。
 - P0：`src/ParentApp.tsx`、`src/ChildApp.tsx`、`server/api/routes/parent.js`、`server/api/routes/shared.js`、`src/lib/domain.ts`、`src/lib/domain.js`
 - P1：`server/api/utils.js`、`server/api/ai/cache.js`、`src/types/api.ts`
-- P2：`migrations/0010_retention_reports_feedback_recall.sql`、`migrations/0015_ai_report_commentaries.sql`、`migrations/0028_report_window_indexes.sql`、`migrations/0028_report_window_indexes.sql`、`tests/domain.test.ts`、`tests/api.test.ts`、`tests/ledger.test.ts`
+- P2：`migrations/0010_retention_reports_feedback_recall.sql`、`migrations/0015_ai_report_commentaries.sql`、`migrations/0028_report_window_indexes.sql`、`tests/domain.test.ts`、`tests/api.test.ts`、`tests/ledger.test.ts`
 - 主要调用链：ledger modal -> `/points/ledger`; print -> `/children/:id/export-print`; report -> `/children/:id/report?period=weekly|monthly`; report may read cached AI commentary.
 - 相关状态：`point_ledger`、`activity_archives`、`ai_report_commentaries`、`system_settings.timezone_offset_minutes`
 - 相关接口：`GET /api/points/ledger`、`GET /api/children/:id/export-print`、`GET /api/children/:id/report`
@@ -147,7 +153,8 @@
 
 - Maintenance note (2026-06-30): long-running SQLite cleanup keeps detailed ledger/submission/redemption rows for `detail_retention_days` (default 365) and summarizes old ledger rows into `activity_archives`. `archiveOldActivity` must update existing monthly archives and the matching `activity_archive` ledger row when late old rows appear, because `point_ledger` remains the balance source of truth. `db:compact` is the low-frequency maintenance-window command for shrinking the SQLite file after cleanup; do not run VACUUM on the normal request/bootstrap path. Report/ledger window queries are supported by `idx_ledger_child_parent_created`, `idx_submissions_child_parent_submitted`, `idx_redemptions_child_parent_requested`, and `idx_child_achievements_child_unlocked`; keep runtime `ensureReportWindowIndexes` in sync with migration 0028.
 
-<!-- 2026-08-31：家长可通过 /parent/report-settings 分别配置打印清单、周报和月报的展示章节。设置按 parent_id 保存，缺省为全部启用；仅影响 HTML 输出，不影响统计口径、日程打印、AI 图片或缓存/定时生成。报告页加载并保存设置；任务、奖励、成就和条款列表默认仅显示启用项，任务分类改由弹窗入口管理。 -->
+
+- 2026-08-31：家长可通过 /parent/report-settings 分别配置打印清单、周报和月报的展示章节。设置按 parent_id 保存，缺省为全部启用；仅影响 HTML 输出，不影响统计口径、日程打印、AI 图片或缓存/定时生成。报告页加载并保存设置；任务、奖励、成就和条款列表默认仅显示启用项，任务分类改由弹窗入口管理。
 
 ## 11. 通知中心
 
@@ -197,9 +204,9 @@
 - P0：`src/ChildApp.tsx`、`src/ParentApp.tsx`、`server/api/routes/child.js`、`server/api/routes/parent.js`
 - P1：`server/api/utils.js`、`server/api/ai/cartoon-queue.js`、`server/api/ai/orchestrator.js`、`server/api/ai/cache.js`、`server/api/ai/index.js`、`src/types/api.ts`、`src/styles.css`
 - P2：`migrations/0023_child_schedule.sql`、`migrations/0024_child_schedule_drop_unique.sql`、`migrations/0025_child_schedule_plan_html.sql`、`tests/migration.test.ts`、`tests/api.test.ts`
-- 主要调用链：`ChildApp.scheduleTab` -> GET/PUT `/children/:id/schedule`; `ParentApp.exportChildSchedulePrint` -> window.open `/children/:id/schedule-print`; `ParentApp.generateScheduleImage` -> POST `/children/:id/schedule-image` -> queue -> polling -> GET `/children/:id/schedule-image/:jobId`
+- 主要调用链：`ChildApp.scheduleTab` -> GET/PUT `/child-schedule`; `ParentApp.exportChildSchedulePrint` -> window.open `/children/:id/schedule-print`; `ParentApp.generateScheduleImage` -> POST `/children/:id/schedule-image` -> queue -> polling -> GET `/children/:id/schedule-image/:jobId`
 - 相关状态：`child_schedule_slots.plan_html`、`child_schedule_items`、`ai_schedule_image_jobs`、`parent_ai_service_settings.schedule_image_prompt`
-- 相关接口：`GET/PUT /api/children/:id/schedule`、`GET /api/children/:id/schedule-print`、`POST /api/children/:id/schedule-image`、`GET /api/children/:id/schedule-image/:jobId`
+- 相关接口：`GET/PUT /api/child-schedule`、`GET /api/children/:id/schedule-print`、`POST /api/children/:id/schedule-image`、`GET /api/children/:id/schedule-image/:jobId`
 - 修改注意事项：日程表只有孩子可编辑、家长只读查看；每个时段包含“计划”和“可完成任务”两行；计划富文本保存为受限 HTML，前端编辑器避免在输入中重写 DOM 以保留光标位置，加载日程时必须映射后端 `plan_html`；打印和绘图都必须标记为当前每日模板，任务卡片显示周期最多次数及必做次数；任务拖入日程表不改变积分/任务提交流程；任务卡片池使用任务自身 `limitCount/limit_count` 作为可安排次数口径，不使用必做 `required_count`；日程表绘图排队使用独立 `ai_schedule_image_jobs` 表并由 scheduler 恢复过期任务；`PUT schedule` 原子替换事务；验证时段不重叠、任务属于该孩子。
 - 最近更新时间：2026-07-22
 
@@ -213,7 +220,7 @@
 - 主要调用链：export -> `/config/export`; import -> `/config/import`; dev reset -> `/testing/reset-parent-progress`
 - 相关状态：家庭配置相关表、任务/奖励/成就/反馈模板/孩子分配关系
 - 相关接口：`GET /api/config/export`、`POST /api/config/import`、`POST /api/testing/reset-parent-progress`
-- 修改注意事项：导入必须保持跨家庭隔离和去重策略；任务配置导入导出要保留 `grading_mode` 和 `completion_standards_json`；开发重置只应在开发环境可用；`migrations/*.sql` 属 P2，只有 schema 兼容排查或导入格式变化时读取；跨库可移植配置不要依赖旧数据库内的任务/孩子 ID，优先使用 `assignee_names`、`task_title`、`target_task_title` 等名称映射。
+- 修改注意事项：导入必须保持跨家庭隔离和去重策略；已实现：任务配置导入导出应保留 `grading_mode` 和 `completion_standards_json`；开发重置只应在开发环境可用；`migrations/*.sql` 属 P2，只有 schema 兼容排查或导入格式变化时读取；跨库可移植配置不要依赖旧数据库内的任务/孩子 ID，优先使用 `assignee_names`、`task_title`、`target_task_title` 等名称映射。
 - 最近更新时间：2026-06-15
 
 
@@ -240,7 +247,18 @@
 - 主要调用链：任务集管理 -> `/task-sets`; 孩子提交时快照 `task_set_id` -> `/task-submissions`; 逐轮审核 -> `/task-submissions/:id/review`; 时间窗结算 -> `schedulerTick` -> `settleTaskSetWindows`; 未达成决定 -> `/task-set-settlements/:id/resolve`。
 - 相关状态：`task_sets.settlement_mode/window_type/window_*`、`task_sets.recurrence_started_at/recurrence_stopped_at`、`task_set_members`、`task_set_settlements.status/cycle_key/cycle_*_at`、`task_set_settlement_items`、`task_submissions.task_set_id`、`task_submissions.approved_points`、`point_ledger`。
 - 相关接口：`GET/POST /api/task-sets`、`PATCH/DELETE /api/task-sets/:id`、`PATCH /api/task-set-settlements/:id/resolve`、`PATCH /api/task-submissions/:id/review`、`GET /api/dashboard/{parent,child}`、`GET/POST /api/config/{export,import}`。
-- 修改注意事项：一个任务只能归属一个任务集，成员必须为本家庭启用的赚取积分任务且共同适用至少一个孩子；指定日期窗开始日期只能是明天或以后，日期范围和星期同时生效，结束后等待全部待审记录处理。循环每周仅允许日/周任务，循环每月允许日/周/月任务，不允许一次性任务；启用期间锁定成员、周期、星期和成员任务配置，停用会截断当前周期且同一自然周期不得重新启用。每个循环结算以任务集、儿童和 `cycle_key` 唯一，完成程度分数以审核时 `approved_points` 快照为准；成功统一记任务集账本，补发改记单任务账本，作废只消费结算明细；账本和结算明细必须保持一对一，历史清理不得删除未消费提交。配置导出只保存循环类型和星期，导入的循环任务集默认停用。任务集子任务复选列表固定为 240px 高并在内容超出时内部滚动，移动端保持相同行为。Docker 镜像构建会以原生 Node 语法检查 `server/api/utils.js`；Vite/Vitest 转换通过不等价于生产 ESM 可解析。
+- 修改注意事项：一个任务只能归属一个任务集，成员必须为本家庭启用的赚取积分任务且共同适用至少一个孩子；指定日期窗开始日期只能是明天或以后，日期范围和星期同时生效，结束后等待全部待审记录处理。循环每周仅允许日/周任务，循环每月允许日/周/月任务，不允许一次性任务；启用期间锁定成员、周期、星期和成员任务配置，停用会截断当前周期且同一自然周期不得重新启用。每个循环结算以任务集、儿童和 `cycle_key` 唯一，完成程度分数以审核时 `approved_points` 快照为准；成功统一记任务集账本，补发改记单任务账本，作废只消费结算明细；账本和结算明细必须保持一对一，历史清理不得删除未消费提交。配置导出只保存循环类型和星期，导入的循环任务集默认停用。任务集子任务复选列表最大高度为 240px并在内容超出时内部滚动，移动端保持相同行为。Docker 镜像构建会以原生 Node 语法检查 `server/api/utils.js`；Vite/Vitest 转换通过不等价于生产 ESM 可解析。
 - 最近更新时间：2026-08-31
 
-<!-- 2026-09-01：儿童普通任务墙支持按儿童账号保存的长按拖动排序。排序仅在任务集各自分组和未分组区域内生效，必做任务始终优先；置顶区与日程表显示保持原有顺序。/child-task-wall-order 只允许当前儿童提交已分配的有效任务 ID，/dashboard/child 任务新增 wallSortOrder。 -->
+
+## 全等级审计修复维护补充（2026-09-08）
+
+- 登录与会话：主家长停用同时阻断孩子及协管登录/会话；恢复保留孩子原状态。
+- 积分与成就：兑换快照记录实际扣分，取消/退款共用查询，未知历史金额拒绝猜测；晚审核仅冲回净处罚。赚取白名单为任务、任务集、未撤回表扬；旧归档缺失不能证明无批评，既有成就不撤销。
+- 周期结算：无时区 SQLite 时间按 UTC；业务日期显式偏移；`domain.ts`/`.js` 同步。必做从当前规则生效周期分批补算，`task_required_settlement_progress` 保存进度；星期按所属周期判断，补救期限从实际补算时开始。
+- 配置导入导出：v5 文件任务引用优先，旧文件按标题和周期匹配，歧义或非法关联返回条目并回滚。任务、奖励、反馈、窗口共用校验；普通合并/配置组覆盖，循环任务集普通导入后停用。档位、零分、启停、关联及去重分配均需往返回归。
+- 并发 P0：`server/sqlite-db.mjs`、对应业务路由、`server/api/utils.js`；事务所属隔离与 BEGIN IMMEDIATE，读取检查和状态转换同事务，通知仅由成功转换者写入。P2：`tests/business-hardening.test.ts`、`tests/helpers/concurrent-request.mjs` 验证真实独立进程竞争。
+- 归档：分家庭/孩子/业务月小批原子归档，事实保存可核实收入和日期；可变业务依赖保留。`historicalActivityIncomplete` 说明旧数据缺失，不能用月净额估计收入。P2：0039–0041 迁移和 `tests/migration.test.ts`，必须兼顾运行时 ensure。
+- AI：scheduled 批次事务与补漏；queue/cartoon-queue 文本及三类图片令牌保护结果、缓存、失败和重试；家庭/孩子有效性在入队、执行及提交检查；提供商请求置于事务外。P2：`tests/ai-recovery.test.ts`，只用 mock。
+- UI：当前工作区重试并保留旧数据；日程读取失败禁止保存；AI 草稿不被加载覆盖；多控件 fieldset/legend，更多规则编辑自动展开。打印继续展示完整任务集成员规则并共享截止摘要。
+- 验收状态及限制以 `BUSINESS_AUDIT.md` 修复验收表为准，原审计复现不是当前缺陷清单。

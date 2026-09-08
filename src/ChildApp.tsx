@@ -59,6 +59,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const [taskOrderIds, setTaskOrderIds] = useState<string[]>([]);
   const [dragTaskId, setDragTaskId] = useState("");
   const [dragTargetId, setDragTargetId] = useState("");
+  const [historyIncomplete, setHistoryIncomplete] = useState(false);
   const [ledger, setLedger] = useState<LedgerRow[]>([]);
   const [warehouse, setWarehouse] = useState<WarehouseItem[]>([]);
   const [warehouseAchievements, setWarehouseAchievements] = useState<any[]>([]);
@@ -327,8 +328,15 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
     }
   }
 
+  const [scheduleLoaded, setScheduleLoaded] = useState(false);
+  const [scheduleError, setScheduleError] = useState("");
+  const scheduleLoadRef = useRef(false);
   async function loadSchedule() {
-    const raw = await api<any>("/child-schedule").catch(() => ({ slots: [], items: [] }));
+    if (scheduleLoadRef.current) return;
+    scheduleLoadRef.current = true;
+    setScheduleLoaded(false);
+    try {
+    const raw = await api<any>("/child-schedule");
     const slots: ChildScheduleData["slots"] = (raw.slots || []).map((s: any) => ({
       id: s.id,
       title: s.title ?? "",
@@ -351,9 +359,16 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       requiredPenaltyExempted: it.requiredPenaltyExempted,
     }));
     setSchedule({ slots, items });
+    setScheduleLoaded(true);
+    setScheduleError("");
+    } catch {
+      setScheduleLoaded(false);
+      setScheduleError("日程加载失败，请重试后再保存。原日程不会被清空。");
+    } finally { scheduleLoadRef.current = false; }
   }
 
   async function saveSchedule() {
+    if (!scheduleLoaded || scheduleError) return;
     const newSlots = schedule.slots.map((s) => ({ id: s.id, title: s.title, planHtml: s.planHtml || "", startMinutes: s.startMinutes, endMinutes: s.endMinutes }));
     const newItems = schedule.items.map((item) => ({
       id: item.id,
@@ -559,6 +574,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   async function openLedger() {
     const data = await api<LedgerResponse>("/points/ledger").catch(() => ({ items: [], timezoneOffsetMinutes: 480, timezoneLabel: "UTC+08:00" }));
     setLedger(data.items);
+    setHistoryIncomplete("historyIncomplete" in data && !!data.historyIncomplete);
     setLedgerOpen(true);
   }
 
@@ -653,6 +669,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
         </button>
       </section>
       <FeedbackToast message={message} error={error} onDismiss={() => { setMessage(""); setError(""); }} />
+      {scheduleError && <div className="error" role="alert">{scheduleError}<button type="button" className="secondary" onClick={() => void loadSchedule()}>重试日程</button></div>}
       {error && <div className="actions" style={{ justifyContent: "center", marginBottom: "0.5rem" }}><button className="secondary" onClick={() => void load()}>重试</button></div>}
       <section className="panel">
         <div className="panel-title"><Award /><h2>成就墙</h2></div>
@@ -855,7 +872,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
             <Calendar /><h2>我的日程表设置</h2>
             <div className="actions" style={{ gap: "0.5rem" }}>
               <button className="secondary" onClick={addScheduleSlot}>添加时段</button>
-              <button className="primary" disabled={busy === "schedule:save"} onClick={() => void saveSchedule()}>{busy === "schedule:save" ? "保存中..." : "保存日程"}</button>
+              <button className="primary" disabled={!scheduleLoaded || !!scheduleError || busy === "schedule:save"} onClick={() => void saveSchedule()}>{busy === "schedule:save" ? "保存中..." : "保存日程"}</button>
             </div>
           </div>
           <div className="schedule-layout">
@@ -942,7 +959,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           </div>
         </section>
       )}
-      {ledgerOpen && <LedgerModal title="我的积分清单" rows={ledger} onClose={() => setLedgerOpen(false)} />}
+      {ledgerOpen && <LedgerModal historyIncomplete={historyIncomplete} title="我的积分清单" rows={ledger} onClose={() => setLedgerOpen(false)} />}
       {dailyReview && (
         <div className="modal-backdrop daily-review-backdrop" role="dialog" aria-modal="true" aria-label="昨日表现回顾">
           <section className="panel daily-review-modal">

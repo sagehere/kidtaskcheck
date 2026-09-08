@@ -9,7 +9,11 @@ function pad(value: number) {
 }
 
 export function toDate(input?: string | Date) {
-  return input instanceof Date ? input : input ? new Date(input) : new Date();
+  if (input instanceof Date) return input;
+  if (!input) return new Date();
+  // SQLite CURRENT_TIMESTAMP is UTC, although its text has no zone suffix.
+  const value = /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?$/.test(input) ? input.replace(" ", "T") + "Z" : input;
+  return new Date(value);
 }
 
 function zonedDate(input?: string | Date, timezoneOffsetMinutes = DEFAULT_TIMEZONE_OFFSET_MINUTES) {
@@ -288,4 +292,12 @@ export function daysWithoutEvents(inputs: (string | Date)[], input?: string | Da
     cursor = todayKey(date, timezoneOffsetMinutes);
   }
   return days;
+}
+
+export function submissionDeadlineText(period: string, value: { weekday?: number; day?: number; time?: string; at?: string } | null) {
+  if (!value) return "";
+  if (period === "daily") return value.time ? `提交截止：每日 ${value.time}` : "";
+  if (period === "weekly") return `提交截止：周${["日", "一", "二", "三", "四", "五", "六"][Number(value.weekday || 7) % 7]} ${value.time || ""}`;
+  if (period === "monthly") return `提交截止：每月${value.day}日 ${value.time || ""}`;
+  return value.at ? `提交截止：${value.at.replace("T", " ")}` : "";
 }

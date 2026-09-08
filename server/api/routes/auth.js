@@ -23,9 +23,9 @@ export async function handleAuthRoutes(path, method, request, env, actor) {
         const clientIp = request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
         await checkLoginRateLimit(env, `${clientIp}:${String(input.username || "")}`);
         const user = await env.DB.prepare("SELECT * FROM users WHERE username=? AND status='active' AND deleted_at IS NULL").bind(input.username).first();
-        const child = user ? null : await env.DB.prepare("SELECT * FROM children WHERE username=? AND status='active' AND deleted_at IS NULL").bind(input.username).first();
+        const child = user ? null : await env.DB.prepare("SELECT c.* FROM children c JOIN users p ON p.id=c.parent_id WHERE c.username=? AND c.status='active' AND c.deleted_at IS NULL AND p.status='active' AND p.deleted_at IS NULL").bind(input.username).first();
         await ensureParentDelegatesSchema(env);
-        const delegate = user || child ? null : await env.DB.prepare("SELECT * FROM parent_delegates WHERE username=? AND status='active' AND deleted_at IS NULL").bind(input.username).first();
+        const delegate = user || child ? null : await env.DB.prepare("SELECT d.* FROM parent_delegates d JOIN users p ON p.id=d.parent_id WHERE d.username=? AND d.status='active' AND d.deleted_at IS NULL AND p.status='active' AND p.deleted_at IS NULL").bind(input.username).first();
         const account = user || child || delegate;
         if (!account)
             return fail("BAD_CREDENTIALS", "账号或密码错误", 401);

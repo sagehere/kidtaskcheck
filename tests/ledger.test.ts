@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from "vitest";
+import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { resetTestEnv } from "./helpers/setup";
 import { ensureAdmin, hashPassword, id, localTimeText, notify } from "../server/api/utils.js";
 import { handleParentRoutes } from "../server/api/routes/parent.js";
@@ -234,7 +234,10 @@ describe("Task 33: Points Ledger", () => {
 describe("Required Task Penalties", () => {
   let env: any, pid: string, cid: string, tid: string;
 
+  afterEach(() => vi.useRealTimers());
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-11T00:00:00.000Z"));
     env = resetTestEnv();
     await ensureAdmin(env);
     pid = id();
@@ -248,7 +251,7 @@ describe("Required Task Penalties", () => {
 
   it("deducts points when required task approval count is below threshold", async () => {
     tid = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 3, 5)").bind(tid, pid).run();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 3, 5, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
     env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 100, 'manual', 'seed', '2026-06-03')").bind(id(), cid, pid).run();
     const subId = id();
@@ -287,7 +290,7 @@ describe("Required Task Penalties", () => {
 
   it("freezes a remediable required penalty until parent confirms it", async () => {
     tid = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, required_remedy_enabled, required_remedy_condition, required_remedy_points, required_remedy_deadline_hours, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 2, 5, 1, '整理书包', 3, 24, '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z')").bind(tid, pid).run();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, required_remedy_enabled, required_remedy_condition, required_remedy_points, required_remedy_deadline_hours, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 2, 5, 1, '整理书包', 3, 24, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
     env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 10, 'manual', 'seed', '2026-06-03')").bind(id(), cid, pid).run();
     const { settleRequiredTaskPenalties } = await import("../server/api/utils.js");
@@ -313,7 +316,7 @@ describe("Required Task Penalties", () => {
 
   it("settles an expired remediable required penalty", async () => {
     tid = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, required_remedy_enabled, required_remedy_condition, required_remedy_points, required_remedy_deadline_hours, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 1, 4, 1, '整理书包', 4, 24, '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z')").bind(tid, pid).run();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, required_remedy_enabled, required_remedy_condition, required_remedy_points, required_remedy_deadline_hours, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 1, 4, 1, '整理书包', 4, 24, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
     env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 10, 'manual', 'seed', '2026-06-03')").bind(id(), cid, pid).run();
     const { settleRequiredTaskPenalties, settleExpiredCriticismFreezes } = await import("../server/api/utils.js");
@@ -348,7 +351,7 @@ describe("Required Task Penalties", () => {
 
   it("exempts current required task period once", async () => {
     tid = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 1, 5)").bind(tid, pid).run();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 1, 5, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
     const parentActor = { type: "user", role: "parent", id: pid };
     const req = makeRequest("POST", `/tasks/${tid}/required-penalty-exemptions`, { childId: cid });
@@ -358,7 +361,7 @@ describe("Required Task Penalties", () => {
     expect(exemption).toBeTruthy();
     expect(Number(exemption.penalty_points)).toBe(0);
     const tid2 = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points) VALUES (?, ?, 'TT2', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 1, 5)").bind(tid2, pid).run();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'TT2', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 1, 5, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid2, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid2, cid).run();
     env.DB.prepare("INSERT INTO task_required_penalties (id, task_id, child_id, parent_id, period_key, required_count, actual_count, penalty_points) VALUES (?, ?, ?, ?, ?, 1, 0, 5)").bind(id(), tid2, cid, pid, exemption.period_key).run();
 
@@ -387,7 +390,7 @@ describe("Required Task Penalties", () => {
     const deleteReq = makeRequest("DELETE", `/tasks/${tid}/required-penalty-exemptions`, { childId: cid });
     const deleted = await safe(handleParentRoutes, norm(new URL(deleteReq.url).pathname), "DELETE", deleteReq, env, parentActor);
     expect(deleted!.status).toBe(200);
-    expect(env.DB.prepare("SELECT * FROM task_required_penalties WHERE task_id=? AND child_id=?").bind(tid, cid).first()).toBeNull();
+    expect(env.DB.prepare("SELECT * FROM task_required_penalties WHERE task_id=? AND child_id=? AND period_key='2026-06-11'").bind(tid, cid).first()).toBeNull();
 
     const childAfterDeleteReq = makeRequest("GET", "/dashboard/child");
     const childAfterDeleteRes = await safe(handleChildRoutes, norm(new URL(childAfterDeleteReq.url).pathname), "GET", childAfterDeleteReq, env, childActor, new URL(childAfterDeleteReq.url));
@@ -401,7 +404,7 @@ describe("Required Task Penalties", () => {
   });
   it("does not deduct points when required task approval count meets threshold", async () => {
     tid = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 2, 5)").bind(tid, pid).run();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 2, 5, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
     env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 100, 'manual', 'seed', '2026-06-03')").bind(id(), cid, pid).run();
     for (let i = 0; i < 2; i++) {
@@ -419,7 +422,7 @@ describe("Required Task Penalties", () => {
 
   it("does not count pending submissions toward required task completion", async () => {
     tid = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 2, 5)").bind(tid, pid).run();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 2, 5, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
     env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 100, 'manual', 'seed', '2026-06-03')").bind(id(), cid, pid).run();
     const subId = id();
@@ -435,7 +438,7 @@ describe("Required Task Penalties", () => {
 
   it("refunds a capped required-task penalty once when late approvals reach the saved threshold", async () => {
     tid = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 2, 5, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z')").bind(tid, pid).run();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 2, 5, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
     env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 3, 'manual', 'seed', '2026-06-10')").bind(id(), cid, pid).run();
     const submissions = [id(), id(), id()];
@@ -458,7 +461,7 @@ describe("Required Task Penalties", () => {
 
   it("keeps the required-task penalty when a late submission is rejected", async () => {
     tid = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 1, 5, '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z')").bind(tid, pid).run();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 1, 5, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
     env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 10, 'manual', 'seed', '2026-06-10')").bind(id(), cid, pid).run();
     const submissionId = id();
@@ -478,7 +481,7 @@ describe("Required Task Penalties", () => {
 
   it("caps penalty at available balance and does not produce negative balance", async () => {
     tid = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 3, 20)").bind(tid, pid).run();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 3, 20, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
     env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 8, 'manual', 'seed', '2026-06-03')").bind(id(), cid, pid).run();
     const { settleRequiredTaskPenalties } = await import("../server/api/utils.js");
@@ -492,7 +495,7 @@ describe("Required Task Penalties", () => {
 
   it("idempotent: running settlement twice does not double-deduct", async () => {
     tid = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 3, 5)").bind(tid, pid).run();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 3, 5, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
     env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 100, 'manual', 'seed', '2026-06-03')").bind(id(), cid, pid).run();
     const { settleRequiredTaskPenalties } = await import("../server/api/utils.js");
@@ -505,7 +508,7 @@ describe("Required Task Penalties", () => {
 
   it("deducts for each unmet period across consecutive days", async () => {
     tid = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 3, 5)").bind(tid, pid).run();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 3, 5, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
     env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 100, 'manual', 'seed', '2026-06-03')").bind(id(), cid, pid).run();
     const { settleRequiredTaskPenalties } = await import("../server/api/utils.js");
@@ -524,7 +527,7 @@ describe("Required Task Penalties", () => {
 
   it("same period idempotent after settling a different period", async () => {
     tid = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 3, 5)").bind(tid, pid).run();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 3, 5, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
     env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 100, 'manual', 'seed', '2026-06-03')").bind(id(), cid, pid).run();
     const { settleRequiredTaskPenalties } = await import("../server/api/utils.js");
@@ -540,7 +543,7 @@ describe("Required Task Penalties", () => {
 
   it("met period skipped, subsequent unmet period still deducts", async () => {
     tid = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 1, 5)").bind(tid, pid).run();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 1, 5, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
     env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 100, 'manual', 'seed', '2026-06-03')").bind(id(), cid, pid).run();
     const subId = id();

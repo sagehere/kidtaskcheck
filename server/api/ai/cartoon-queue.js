@@ -1,3 +1,4 @@
+import { activeAiChild } from "../utils.js";
 import { id, nowIso, ensureColumn, logSystemError, oncePerDb, timezoneOffsetMinutes } from "../utils.js";
 import { generateCartoonReportImage, generatePrintChecklistImage, generateScheduleImage } from "./orchestrator.js";
 import { NonRetryableError } from "./orchestrator.js";
@@ -35,6 +36,7 @@ async function ensureAiCartoonReportJobsNow(env) {
     await ensureColumn(env, "ai_cartoon_report_jobs", "error_code", "error_code TEXT");
     await ensureColumn(env, "ai_cartoon_report_jobs", "next_attempt_at", "next_attempt_at TEXT");
     await ensureColumn(env, "ai_cartoon_report_jobs", "locked_until", "locked_until TEXT");
+    await ensureColumn(env, "ai_cartoon_report_jobs", "lease_token", "lease_token TEXT");
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_cartoon_jobs_ready ON ai_cartoon_report_jobs(status, next_attempt_at, created_at)").run();
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_cartoon_jobs_parent ON ai_cartoon_report_jobs(parent_id, child_id, period_type, period_key)").run();
 }
@@ -59,7 +61,12 @@ export function publicCartoonJob(row) {
     };
 }
 
-export async function enqueueCartoonReportJob(env, { parentId, childId, periodType, periodKey, resetFailed = false, force = false }) {
+export async function enqueueCartoonReportJob(env, input) {
+    await ensureAiCartoonReportJobs(env);
+    return env.DB.transaction(() => enqueueCartoonReportJobInner(env,input));
+}
+async function enqueueCartoonReportJobInner(env, { parentId, childId, periodType, periodKey, resetFailed = false, force = false }) {
+    if (!await activeAiChild(env,parentId,childId)) throw new NonRetryableError("child_inactive");
     await ensureAiCartoonReportJobs(env);
     const now = nowIso();
     const forceFlag = force ? 1 : 0;
@@ -115,27 +122,41 @@ async function reserveNextImageJob(env, table, ensure, now, lockMs) {
     await ensure(env);
     await env.DB.prepare(`UPDATE ${table}
 SET status='pending', locked_until=NULL
-WHERE status='processing' AND locked_until IS NOT NULL AND locked_until<?`).bind(now).run();
+WHERE status='processing' AND locked_until IS NOT NULL AND locked_until<=?`).bind(now).run();
     const job = await env.DB.prepare(`SELECT * FROM ${table}
 WHERE status='pending' AND (next_attempt_at IS NULL OR next_attempt_at<=?)
 ORDER BY created_at ASC
 LIMIT 1`).bind(now).first();
     if (!job) return null;
+    const leaseToken = id();
     const lockUntil = new Date(Date.parse(now) + lockMs).toISOString();
     const result = await env.DB.prepare(`UPDATE ${table}
-SET status='processing', started_at=?, locked_until=?, updated_at=?
-WHERE id=? AND status='pending'`).bind(now, lockUntil, now, job.id).run();
+SET status='processing', started_at=?, locked_until=?, updated_at=?, lease_token=?
+WHERE id=? AND status='pending'`).bind(now, lockUntil, now, leaseToken, job.id).run();
     if ((result?.meta?.changes || 0) < 1) return null;
-    return { ...job, status: "processing", started_at: now, locked_until: lockUntil };
+    return { ...job, status: "processing", started_at: now, locked_until: lockUntil, lease_token:leaseToken };
+}
+
+async function commitImageCache(env, table, job, write) {
+    return env.DB.transaction(async () => {
+        const owned = await env.DB.prepare(`SELECT 1 FROM ${table} WHERE id=? AND status='processing' AND lease_token=? AND locked_until>?`).bind(job.id,job.lease_token,nowIso()).first();
+        if (!owned) throw new NonRetryableError("lease_lost");
+        if (!await activeAiChild(env,job.parent_id,job.child_id)) throw new NonRetryableError("child_inactive");
+        return write();
+    });
 }
 
 async function completeImageJob(env, table, job, result) {
+    return env.DB.transaction(async () => {
+    if (!await activeAiChild(env,job.parent_id,job.child_id)) throw new NonRetryableError("child_inactive");
     const now = nowIso();
-    await env.DB.prepare(`UPDATE ${table}
+    const changed = await env.DB.prepare(`UPDATE ${table}
 SET status='completed', last_error=NULL, error_code=NULL, image_url=?, format=?, filename=?, prompt_preview=?, locked_until=NULL, completed_at=?, updated_at=?
-WHERE id=?`)
-        .bind(result.imageUrl, result.format || "jpeg", result.filename || "", result.promptPreview || "", now, now, job.id)
+WHERE id=? AND status='processing' AND lease_token=? AND locked_until>?`)
+        .bind(result.imageUrl, result.format || "jpeg", result.filename || "", result.promptPreview || "", now, now, job.id, job.lease_token, now)
         .run();
+    if (!changed.meta.changes) throw new NonRetryableError("lease_lost");
+    });
 }
 
 async function failImageJob(env, table, source, metadata, job, info) {
@@ -145,11 +166,12 @@ async function failImageJob(env, table, source, metadata, job, info) {
     const status = canRetry ? "pending" : "failed";
     const now = nowIso();
     const nextAttemptAt = canRetry ? new Date(Date.now() + retryDelayMs(retryCount - 1)).toISOString() : null;
-    await env.DB.prepare(`UPDATE ${table}
+    const changed = await env.DB.prepare(`UPDATE ${table}
 SET status=?, retry_count=?, error_code=?, last_error=?, next_attempt_at=?, locked_until=NULL, completed_at=?, updated_at=?
-WHERE id=?`)
-        .bind(status, retryCount, info.code, info.message.slice(0, 500), nextAttemptAt, status === "failed" ? now : null, now, job.id)
+WHERE id=? AND status='processing' AND lease_token=? AND locked_until>?`)
+        .bind(status, retryCount, info.code, info.message.slice(0, 500), nextAttemptAt, status === "failed" ? now : null, now, job.id, job.lease_token, now)
         .run();
+    if (!changed.meta.changes) return null;
     if (status === "failed") {
         await logSystemError(env, {
             source,
@@ -163,7 +185,7 @@ WHERE id=?`)
 
 async function processImageJobs(env, { maxJobs, config, lockMs }) {
     const limit = Number.isFinite(Number(maxJobs)) ? Number(maxJobs) : Number(env[config.maxJobsKey] || 2);
-    const stats = { processed: 0, completed: 0, failed: 0, retried: 0, empty: false };
+    const stats = { processed: 0, completed: 0, failed: 0, retried: 0, empty: false, superseded:0 };
     for (let index = 0; index < limit; index++) {
         const job = await reserveNextImageJob(env, config.table, config.ensure, nowIso(), lockMs);
         if (!job) {
@@ -174,21 +196,20 @@ async function processImageJobs(env, { maxJobs, config, lockMs }) {
         try {
             const child = await loadChild(env, job);
             if (!child) throw new NonRetryableError("child_missing");
-            await completeImageJob(env, config.table, job, await config.generate(env, child, job));
+            await completeImageJob(env, config.table, job, await config.generate(env, child, job, {commitCache:(write) => commitImageCache(env,config.table,job,write)}));
             stats.completed++;
         } catch (error) {
             const retrying = await failImageJob(env, config.table, config.source, config.metadata, job, errorInfo(error));
-            if (retrying) stats.retried++;
+            if (retrying === null) stats.superseded++;
+            else if (retrying) stats.retried++;
             else stats.failed++;
         }
     }
     return stats;
 }
 
-async function loadChild(env, job) {
-    return env.DB.prepare("SELECT id, parent_id, display_name, ai_enabled, gender, birth_date FROM children WHERE id=? AND parent_id=? AND deleted_at IS NULL")
-        .bind(job.child_id, job.parent_id)
-        .first();
+async function loadChild(env,job) {
+    return activeAiChild(env,job.parent_id,job.child_id);
 }
 
 function utcFromLocalDate(year, monthIndex, day, offset) {
@@ -231,11 +252,11 @@ export async function processCartoonReportJobs(env, { maxJobs = undefined, lockM
             ensure: ensureAiCartoonReportJobs,
             source: "ai_cartoon_report_queue",
             metadata: (job) => ({ periodType: job.period_type, periodKey: job.period_key }),
-            async generate(context, child, job) {
+            async generate(context, child, job, options) {
                 const offset = await timezoneOffsetMinutes(context);
                 const range = rangeFromPeriodKey(job.period_type, job.period_key, offset);
                 if (!range) throw new NonRetryableError("invalid_period_key");
-                return generateCartoonReportImage(context, child, job.period_type, range);
+                return generateCartoonReportImage(context, child, job.period_type, range, options);
             }
         }
     });
@@ -267,6 +288,7 @@ async function ensureAiPrintChecklistImageJobsNow(env) {
     await ensureColumn(env, "ai_print_checklist_image_jobs", "error_code", "error_code TEXT");
     await ensureColumn(env, "ai_print_checklist_image_jobs", "next_attempt_at", "next_attempt_at TEXT");
     await ensureColumn(env, "ai_print_checklist_image_jobs", "locked_until", "locked_until TEXT");
+    await ensureColumn(env, "ai_print_checklist_image_jobs", "lease_token", "lease_token TEXT");
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_print_checklist_jobs_ready ON ai_print_checklist_image_jobs(status, next_attempt_at, created_at)").run();
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_print_checklist_jobs_parent ON ai_print_checklist_image_jobs(parent_id, child_id, job_key)").run();
 }
@@ -289,7 +311,12 @@ export function publicPrintChecklistJob(row) {
     };
 }
 
-export async function enqueuePrintChecklistImageJob(env, { parentId, childId, resetFailed = false, force = false }) {
+export async function enqueuePrintChecklistImageJob(env, input) {
+    await ensureAiPrintChecklistImageJobs(env);
+    return env.DB.transaction(() => enqueuePrintChecklistImageJobInner(env,input));
+}
+async function enqueuePrintChecklistImageJobInner(env, { parentId, childId, resetFailed = false, force = false }) {
+    if (!await activeAiChild(env,parentId,childId)) throw new NonRetryableError("child_inactive");
     await ensureAiPrintChecklistImageJobs(env);
     const now = nowIso();
     const jobKey = "current";
@@ -358,6 +385,7 @@ async function ensureAiScheduleImageJobsNow(env) {
     await ensureColumn(env, "ai_schedule_image_jobs", "error_code", "error_code TEXT");
     await ensureColumn(env, "ai_schedule_image_jobs", "next_attempt_at", "next_attempt_at TEXT");
     await ensureColumn(env, "ai_schedule_image_jobs", "locked_until", "locked_until TEXT");
+    await ensureColumn(env, "ai_schedule_image_jobs", "lease_token", "lease_token TEXT");
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_schedule_jobs_ready ON ai_schedule_image_jobs(status, next_attempt_at, created_at)").run();
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_schedule_jobs_parent ON ai_schedule_image_jobs(parent_id, child_id, job_key)").run();
 }
@@ -389,7 +417,12 @@ export function publicScheduleImageJob(row) {
     };
 }
 
-export async function enqueueScheduleImageJob(env, { parentId, childId, resetFailed = false, force = false }) {
+export async function enqueueScheduleImageJob(env, input) {
+    await ensureAiScheduleImageJobs(env);
+    return env.DB.transaction(() => enqueueScheduleImageJobInner(env,input));
+}
+async function enqueueScheduleImageJobInner(env, { parentId, childId, resetFailed = false, force = false }) {
+    if (!await activeAiChild(env,parentId,childId)) throw new NonRetryableError("child_inactive");
     await ensureAiScheduleImageJobs(env);
     const now = nowIso();
     const jobKey = "current";

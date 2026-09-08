@@ -1,3 +1,4 @@
+import { submissionDeadlineText } from "./lib/domain";
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import {
   Award, BadgeCheck, Check, ClipboardCheck, Download, Edit3, Gift, KeyRound,
@@ -40,13 +41,6 @@ function defaultSubmissionDeadline(period: string): SubmissionDeadline {
   if (period === "monthly") return { day: 31, time: "23:59" };
   return { at: "" };
 }
-function submissionDeadlineText(period: string, value: SubmissionDeadline | null) {
-  if (!value) return "";
-  if (period === "daily") return value.time ? `提交截止：每日 ${value.time}` : "";
-  if (period === "weekly") return `提交截止：周${["日", "一", "二", "三", "四", "五", "六"][Number(value.weekday || 7) % 7]} ${value.time || ""}`;
-  if (period === "monthly") return `提交截止：每月${value.day}日 ${value.time || ""}`;
-  return value.at ? `提交截止：${value.at.replace("T", " ")}` : "";
-}
 function SubmissionDeadlineFields({ period, value, onChange }: { period: string; value: SubmissionDeadline; onChange: (value: SubmissionDeadline) => void }) {
   if (period === "daily") return <Field label="截止时刻"><input required type="time" value={value.time || ""} onChange={(e) => onChange({ time: e.target.value })} /></Field>;
   if (period === "weekly") return <div className="grid two compact-fields">
@@ -81,6 +75,7 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
   const [feedbackRows, setFeedbackRows] = useState<FeedbackEvent[]>([]);
   const [reportChild, setReportChild] = useState<Child | null>(null);
   const [categoryDialogOpen, setCategoryDialogOpen] = useState(false);
+  const [historyIncomplete, setHistoryIncomplete] = useState(false);
   const [ledger, setLedger] = useState<LedgerRow[]>([]);
   const [savedAiConfig, setSavedAiConfig] = useState<ParentAiServiceStoredConfig>({ ...EMPTY_AI_DRAFT });
   const [draftAiConfig, setDraftAiConfig] = useState<ParentAiServiceConfig>({ ...EMPTY_AI_DRAFT });
@@ -202,74 +197,70 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
     }
   }
 
+  const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
+  const resourceLoads = useRef(new Map<string, Promise<void>>());
+  async function loadResource<T>(path: string, label: string, save: (value: T) => void) {
+    const existing = resourceLoads.current.get(path);
+    if (existing) return existing;
+    const pending = api<T>(path).then((value) => {
+      save(value);
+      setLoadErrors((previous) => { const next = { ...previous }; delete next[path]; return next; });
+    }).catch(() => {
+      setLoadErrors((previous) => ({ ...previous, [path]: label + "加载失败" }));
+    }).finally(() => resourceLoads.current.delete(path));
+    resourceLoads.current.set(path, pending);
+    return pending;
+  }
   async function load() {
     if (loadLockRef.current) return;
     loadLockRef.current = true;
-    let hasError = false;
     try {
-      const [childRows, taskRows, feedbackRows, dash] = await Promise.all([
-        api<Child[]>("/children").catch(() => { hasError = true; return [] as Child[]; }),
-        api<Task[]>("/tasks").catch(() => { hasError = true; return [] as Task[]; }),
-        api<FeedbackTemplate[]>("/feedback-templates").catch(() => { hasError = true; return [] as FeedbackTemplate[]; }),
-        api<any>("/dashboard/parent").catch(() => { hasError = true; return { pendingSubmissions: [], pendingRedemptions: [], children: [] }; })
+      await Promise.all([
+        loadResource<Child[]>("/children", "孩子", setChildren),
+        loadResource<Task[]>("/tasks", "任务", setTasks),
+        loadResource<FeedbackTemplate[]>("/feedback-templates", "反馈条款", setFeedbackTemplates),
+        loadDashboard()
       ]);
-      setChildren(childRows);
-      setTasks(taskRows);
-      setFeedbackTemplates(feedbackRows);
-      setDashboard(dash);
-      if (hasError) setError("部分数据加载失败，可点击重试");
-    } catch {
-      setError("加载数据失败，可点击重试");
-    } finally {
-      loadLockRef.current = false;
-    }
+    } finally { loadLockRef.current = false; }
   }
-
   async function loadRules() {
-    let hasError = false;
-    const [categoryRows, taskSetRows, rewardRows, achievementRows, feedbackRows] = await Promise.all([
-      api<Category[]>("/task-categories").catch(() => { hasError = true; return [] as Category[]; }),
-      api<TaskSet[]>("/task-sets").catch(() => { hasError = true; return [] as TaskSet[]; }),
-      api<Reward[]>("/rewards").catch(() => { hasError = true; return [] as Reward[]; }),
-      api<any[]>("/achievements").catch(() => { hasError = true; return []; }),
-      api<FeedbackTemplate[]>("/feedback-templates").catch(() => { hasError = true; return [] as FeedbackTemplate[]; })
+    await Promise.all([
+      loadResource<Task[]>("/tasks", "任务", setTasks),
+      loadResource<Category[]>("/task-categories", "分类", setCategories),
+      loadResource<TaskSet[]>("/task-sets", "任务集", setTaskSets),
+      loadResource<Reward[]>("/rewards", "奖励", setRewards),
+      loadResource<any[]>("/achievements", "成就", setAchievements),
+      loadResource<FeedbackTemplate[]>("/feedback-templates", "反馈条款", setFeedbackTemplates)
     ]);
-    setCategories(categoryRows);
-    setTaskSets(taskSetRows);
-    setRewards(rewardRows);
-    setAchievements(achievementRows);
-    setFeedbackTemplates(feedbackRows);
-    if (hasError) setError("部分规则数据加载失败，可点击重试");
   }
-
   async function loadSettings() {
-    let hasError = false;
-    const [groupRows, delegateRows, aiRows] = await Promise.all([
-      api<ConfigGroupSummary[]>("/config-groups").catch(() => { hasError = true; return [] as ConfigGroupSummary[]; }),
-      me.role === "parent" ? api<ParentDelegate[]>("/parent/delegates").catch(() => { hasError = true; return [] as ParentDelegate[]; }) : Promise.resolve([] as ParentDelegate[]),
-      api<ParentAiServiceStoredConfig>("/parent/ai-service").catch(() => { hasError = true; return { ...EMPTY_AI_DRAFT, updatedAt: "" }; })
+    await Promise.all([
+      loadResource<ConfigGroupSummary[]>("/config-groups", "配置组", setConfigGroups),
+      me.role === "parent" ? loadResource<ParentDelegate[]>("/parent/delegates", "协同账号", setDelegates) : Promise.resolve(),
+      loadResource<ParentAiServiceStoredConfig>("/parent/ai-service", "AI 设置", (value) => {
+        storeSavedAiConfig(value);
+        setAiConfigLoaded(true);
+      })
     ]);
-    setConfigGroups(groupRows);
-    setDelegates(delegateRows);
-    storeSavedAiConfig(aiRows as ParentAiServiceStoredConfig);
-    setAiConfigLoaded(true);
-    if (hasError) setError("部分设置数据加载失败，可点击重试");
   }
   async function loadReportSettings() {
-    try {
-      setReportSettings(cloneReportContentSettings(await api<ReportContentSettings>("/parent/report-settings")));
-    } catch {
-      setError("报表内容设置加载失败，可点击重试");
-    }
+    await loadResource<ReportContentSettings>("/parent/report-settings", "报表设置", (value) => setReportSettings(cloneReportContentSettings(value)));
   }
-
   async function loadDashboard() {
-    if (loadLockRef.current) return;
-    try {
-      setDashboard(await api<any>("/dashboard/parent"));
-    } catch {
-      setError("待办数据加载失败，可点击重试");
-    }
+    await loadResource<any>("/dashboard/parent", "待办", setDashboard);
+  }
+  const workspaceErrors = Object.entries(loadErrors).filter(([path]) =>
+    ["/children", "/dashboard/parent", "/tasks", "/feedback-templates"].includes(path) ||
+    (activeTab === "rules" && ["/task-categories", "/task-sets", "/rewards", "/achievements", "/feedback-templates"].includes(path)) ||
+    (activeTab === "settings" && ["/config-groups", "/parent/delegates", "/parent/ai-service"].includes(path)) ||
+    (activeTab === "reports" && path === "/parent/report-settings")
+  );
+  async function refreshWorkspace() {
+    setError("");
+    await load();
+    if (activeTab === "rules") await loadRules();
+    if (activeTab === "settings") await loadSettings();
+    if (activeTab === "reports") await loadReportSettings();
   }
   useEffect(() => {
     void load();
@@ -308,6 +299,7 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
     setLedgerChild(child);
     const data = await api<LedgerResponse>(`/points/ledger?childId=${encodeURIComponent(child.id)}`).catch(() => ({ items: [], timezoneOffsetMinutes: 480, timezoneLabel: "UTC+08:00" }));
     setLedger(data.items);
+    setHistoryIncomplete("historyIncomplete" in data && !!data.historyIncomplete);
   }
 
   async function run(action: () => Promise<void>, note: string) {
@@ -738,9 +730,9 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
       <section className="hero-band parent">
         <div>
           <p className="hidden-reset-trigger" onClick={tapHiddenReset}>家长面板</p>
-          <h1>今天需要处理的事情</h1>
+          <h1>{{ today: "今天需要处理的事情", family: "家庭成员", rules: "家庭规则", reports: "成长报告", settings: "家庭设置" }[activeTab]}</h1>
         </div>
-        <div className="hero-actions">
+        {activeTab === "today" && <div className="hero-actions">
           <div className="metric">
             <ClipboardCheck />
             <strong>{dashboard.pendingSubmissions?.length || 0}</strong>
@@ -751,10 +743,12 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
             <strong>{dashboard.pendingRedemptions?.length || 0}</strong>
             <span>待核销</span>
           </div>
-        </div>
+        </div>}
       </section>
       <FeedbackToast message={message} error={error} onDismiss={() => { setMessage(""); setError(""); }} />
-      {error && <div className="actions" style={{ justifyContent: "center", marginBottom: "0.5rem" }}><button className="secondary" onClick={() => void load()}>重试</button></div>}
+      {error && <div className="actions" style={{ justifyContent: "center", marginBottom: "0.5rem" }}><button className="secondary" onClick={() => void refreshWorkspace()}>重试</button></div>}
+
+      {workspaceErrors.length > 0 && <div className="error" role="alert">{workspaceErrors.map(([, message]) => message).join("；")} <button type="button" className="secondary" onClick={() => void refreshWorkspace()}>重试当前工作区</button></div>}
 
       {activeTab === "today" && (
         <>
@@ -837,14 +831,14 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
                 onDelete={(item) => remove(`/task-categories/${item.id}`, "任务分类已删除，分类下任务已一并删除", `确认删除任务分类「${item.name}」？该分类下所有任务会一并删除，历史记录会保留。`)}
               />
             </EditDialog>}
-            <details className="create-disclosure"><summary><Users size={16} />任务集</summary><TaskSetsPanel
+            <TaskSetsPanel
               taskSets={taskSets}
               tasks={tasks}
               children={children}
               onCreate={(data) => create("/task-sets", data, "任务集已创建")}
               onUpdate={(item, data) => update(`/task-sets/${item.id}`, data, "任务集已更新")}
               onDelete={(item) => remove(`/task-sets/${item.id}`, "任务集已解散", `确认解散任务集「${item.title}」？之后子任务将恢复独立计分。`)}
-            /></details>
+            />
             <Overview title="现有任务" items={tasks} kind="task" children={children} categories={categories} onUpdate={(item, data) => update(`/tasks/${item.id}`, data, "任务已更新")} onDelete={(item) => remove(`/tasks/${item.id}`, "任务已删除", `确认删除任务「${item.title}」？历史记录会保留。`)} />
           </section>
           <section className={"panel setting-group " + (activeTab === "rules" ? "" : "is-hidden")}>
@@ -972,9 +966,10 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
                     </span>
                   )}
                 </div>
-                <Field label="模型">
+                <Field group label="模型">
                   <div className="inline-fields">
                     <input
+                      aria-label="模型"
                       list="ai-model-options"
                       value={draftAiConfig.model}
                       onChange={(e) => updateAiDraft({ model: e.target.value })}
@@ -1087,7 +1082,7 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
           </section>
         </div>
       )}
-      {ledgerChild && <LedgerModal title={`${ledgerChild.display_name} 的积分清单`} rows={ledger} onClose={() => setLedgerChild(null)} />}
+      {ledgerChild && <LedgerModal historyIncomplete={historyIncomplete} title={`${ledgerChild.display_name} 的积分清单`} rows={ledger} onClose={() => setLedgerChild(null)} />}
       {refundChild && (
         <RefundRewardDialog
           child={refundChild}
@@ -1764,24 +1759,26 @@ export function CreateTask({ children, categories, onCreate }: { children: Child
           <option value="once">一次性</option>
         </select>
       </Field>
-      <>
-        <Toggle label="设置提交截止时间" checked={data.submissionDeadlineEnabled} onChange={(submissionDeadlineEnabled) => setData({ ...data, submissionDeadlineEnabled, submissionDeadline: submissionDeadlineEnabled ? defaultSubmissionDeadline(data.period) : null })} />
-        {data.submissionDeadlineEnabled && <SubmissionDeadlineFields period={data.period} value={data.submissionDeadline || defaultSubmissionDeadline(data.period)} onChange={(submissionDeadline) => setData({ ...data, submissionDeadline })} />}
-      </>
+
       <Field label="周期次数"><input type="number" min="1" value={data.limitCount} onChange={(e) => setData({ ...data, limitCount: Number(e.target.value) })} /></Field>
-      <Field label="启用周几"><WeekdayPicker value={data.enabledWeekdays} onChange={(enabledWeekdays) => setData({ ...data, enabledWeekdays })} /></Field>
+      <Field group label="启用周几"><WeekdayPicker value={data.enabledWeekdays} onChange={(enabledWeekdays) => setData({ ...data, enabledWeekdays })} /></Field>
       <Field label="分值"><input type="number" min="0" value={data.points} onChange={(e) => setData({ ...data, points: Number(e.target.value) })} /></Field>
       <Toggle label="按完成程度给分" checked={data.gradingMode === "completion"} onChange={(checked) => setData({ ...data, gradingMode: checked ? "completion" : "fixed" })} />
       {data.gradingMode === "completion" && <CompletionStandardsEditor value={data.completionStandards} onChange={(completionStandards) => setData({ ...data, completionStandards })} />}
       <Field label="符号"><EmojiSelect value={data.iconValue} onChange={(iconValue) => setData({ ...data, iconValue })} /></Field>
       <Toggle label="启用" checked={data.isActive} onChange={(isActive) => setData({ ...data, isActive })} />
+      <details className="create-disclosure"><summary>更多规则</summary><div className="stack">
+      <>
+        <Toggle label="设置提交截止时间" checked={data.submissionDeadlineEnabled} onChange={(submissionDeadlineEnabled) => setData({ ...data, submissionDeadlineEnabled, submissionDeadline: submissionDeadlineEnabled ? defaultSubmissionDeadline(data.period) : null })} />
+        {data.submissionDeadlineEnabled && <SubmissionDeadlineFields period={data.period} value={data.submissionDeadline || defaultSubmissionDeadline(data.period)} onChange={(submissionDeadline) => setData({ ...data, submissionDeadline })} />}
+      </>
       {showRequired && (
         <>
           <Toggle label="必做任务" checked={data.isRequired} onChange={(isRequired) => setData({ ...data, isRequired })} />
           {data.isRequired && (
             <>
               <div className="grid two compact-fields">
-                <Field label="必做次数"><input type="number" min="1" value={data.requiredCount} onChange={(e) => setData({ ...data, requiredCount: Number(e.target.value) })} /></Field>
+                <Field label="必做次数"><input type="number" min="1" max={data.limitCount} step="1" value={data.requiredCount} onChange={(e) => setData({ ...data, requiredCount: Number(e.target.value) })} /></Field>
                 <Field label="未达标扣分"><input type="number" min="0" value={data.requiredPenaltyPoints} onChange={(e) => setData({ ...data, requiredPenaltyPoints: Number(e.target.value) })} /></Field>
               </div>
               <Toggle label="扣分后可补救" checked={data.requiredRemedyEnabled} onChange={(requiredRemedyEnabled) => setData({ ...data, requiredRemedyEnabled })} />
@@ -1796,6 +1793,7 @@ export function CreateTask({ children, categories, onCreate }: { children: Child
           )}
         </>
       )}
+      </div></details>
       <ChildPicker children={children} value={data.childIds} onChange={(childIds) => setData({ ...data, childIds })} />
     </FormPanel>
   );
@@ -1818,8 +1816,8 @@ function TaskSetForm({ item, tasks, children, onSave, onCancel }: { item?: TaskS
       <Field label="任务集标题"><input required value={data.title} onChange={(e) => setData({ ...data, title: e.target.value })} /></Field>
       <Field label="说明"><textarea value={data.description} onChange={(e) => setData({ ...data, description: e.target.value })} /></Field>
       <Field label="结算方式"><select value={data.settlementMode} onChange={(e) => setData({ ...data, settlementMode: e.target.value })}><option value="round">子任务各完成一次凑一轮</option><option value="window">时间窗内全部周期达成一次</option></select></Field>
-      {data.settlementMode === "window" && <><Field label="周期范围"><select value={data.windowType} onChange={(e) => { const windowType = e.target.value; const allowed = windowType === "weekly" ? ["daily", "weekly"] : windowType === "monthly" ? ["daily", "weekly", "monthly"] : null; setData({ ...data, windowType, taskIds: allowed ? data.taskIds.filter((taskId) => tasks.find((task) => task.id === taskId && allowed.includes(task.period))) : data.taskIds }); }}><option value="custom">指定日期</option><option value="weekly">每周自动重置</option><option value="monthly">每月自动重置</option></select></Field>{data.windowType === "custom" ? <div className="grid two compact-fields"><Field label="开始日期"><input required type="date" value={data.windowStart} onChange={(e) => setData({ ...data, windowStart: e.target.value })} /></Field><Field label="结束日期"><input required type="date" value={data.windowEnd} onChange={(e) => setData({ ...data, windowEnd: e.target.value })} /></Field></div> : <small>{data.windowType === "weekly" ? "按自然周自动结算并重置，仅可加入每日或每周任务。" : "按自然月自动结算并重置，可加入每日、每周或每月任务。"}</small>}<Field label="参与星期"><WeekdayPicker value={data.windowWeekdays} onChange={(windowWeekdays) => setData({ ...data, windowWeekdays })} /></Field><small>{data.windowType === "custom" ? "范围内所选星期按子任务自身周期完成；结束后统一结算。" : "当前周期立即开始；首个已开始的子任务周期会在下次重置后纳入。"}</small></>}
-      <Field label={data.settlementMode === "window" ? "子任务（至少一项）" : "子任务（至少两项，顺序即结算明细顺序)"}><div className="stack compact task-set-member-list">{selectable.map((task) => <label className="toggle" key={task.id}><input type="checkbox" checked={data.taskIds.includes(task.id)} onChange={() => toggleTask(task.id)} /><span>{task.title} · {formatPeriod(task.period)}</span></label>)}</div></Field>
+      {data.settlementMode === "window" && <><Field label="周期范围"><select value={data.windowType} onChange={(e) => { const windowType = e.target.value; const allowed = windowType === "weekly" ? ["daily", "weekly"] : windowType === "monthly" ? ["daily", "weekly", "monthly"] : null; setData({ ...data, windowType, taskIds: allowed ? data.taskIds.filter((taskId) => tasks.find((task) => task.id === taskId && allowed.includes(task.period))) : data.taskIds }); }}><option value="custom">指定日期</option><option value="weekly">每周自动重置</option><option value="monthly">每月自动重置</option></select></Field>{data.windowType === "custom" ? <div className="grid two compact-fields"><Field label="开始日期"><input required type="date" value={data.windowStart} onChange={(e) => setData({ ...data, windowStart: e.target.value })} /></Field><Field label="结束日期"><input required type="date" value={data.windowEnd} onChange={(e) => setData({ ...data, windowEnd: e.target.value })} /></Field></div> : <small>{data.windowType === "weekly" ? "按自然周自动结算并重置，仅可加入每日或每周任务。" : "按自然月自动结算并重置，可加入每日、每周或每月任务。"}</small>}<Field group label="参与星期"><WeekdayPicker value={data.windowWeekdays} onChange={(windowWeekdays) => setData({ ...data, windowWeekdays })} /></Field><small>{data.windowType === "custom" ? "范围内所选星期按子任务自身周期完成；结束后统一结算。" : "当前周期立即开始；首个已开始的子任务周期会在下次重置后纳入。"}</small></>}
+      <Field group label={data.settlementMode === "window" ? "子任务（至少一项）" : "子任务（至少两项，顺序即结算明细顺序)"}><div className="stack compact task-set-member-list">{selectable.map((task) => <label className="toggle" key={task.id}><input type="checkbox" checked={data.taskIds.includes(task.id)} onChange={() => toggleTask(task.id)} /><span>{task.title} · {formatPeriod(task.period)}</span></label>)}</div></Field>
       <small>共同适用：{eligible.length ? eligible.map((child) => child.display_name).join("、") : "暂无"} · 每轮 {totals.min}{totals.max !== totals.min ? `-${totals.max}` : ""} 积分</small>
       <Field label="符号"><EmojiSelect value={data.iconValue} onChange={(iconValue) => setData({ ...data, iconValue })} /></Field>
       <Toggle label="启用任务集" checked={data.isActive} onChange={(isActive) => setData({ ...data, isActive })} />
@@ -1832,7 +1830,8 @@ function TaskSetsPanel({ taskSets, tasks, children, onCreate, onUpdate, onDelete
   const [editing, setEditing] = useState<TaskSet | null>(null);
   return (
     <section className="panel">
-      <TaskSetForm tasks={tasks} children={children} onSave={onCreate} />
+      <div className="panel-title"><Users /><h2>任务集</h2></div>
+      <details className="create-disclosure"><summary>新增任务集</summary><TaskSetForm tasks={tasks} children={children} onSave={onCreate} /></details>
       <div className="list config-list scroll-list">
         {taskSets.length ? taskSets.map((set) => <article className="row config-row" key={set.id}>
           <div className="config-main">{icon(set.icon_type, set.icon_value, set.title)}<div><strong>{set.title}</strong>{set.description && <span>{set.description}</span>}<small>{set.settlementMode === "window" ? `${set.windowType === "weekly" ? "每周自动重置" : set.windowType === "monthly" ? "每月自动重置" : `${set.windowStart} 至 ${set.windowEnd}`} · ${set.windowWeekdays.map(weekdayLabel).join("、")} · 时间窗达成` : set.members.map((member: any) => member.title).join(" + ")} · {set.minPoints}{set.maxPoints !== set.minPoints ? `-${set.maxPoints}` : ""}分 · {set.eligibleChildIds.length}名儿童{set.is_active === 0 ? " · 已停用" : ""}</small></div></div>
@@ -1860,7 +1859,7 @@ export function CreateReward({ children, tasks, achievements, onCreate }: { chil
         </select>
       </Field>
       {data.limitPeriod !== "once" && <Field label="周期次数"><input type="number" min="1" value={data.limitCount} onChange={(e) => setData({ ...data, limitCount: Number(e.target.value) })} /></Field>}
-      <Field label="核销周几"><WeekdayPicker value={data.redeemWeekdays} onChange={(redeemWeekdays) => setData({ ...data, redeemWeekdays })} /></Field>
+      <Field group label="核销周几"><WeekdayPicker value={data.redeemWeekdays} onChange={(redeemWeekdays) => setData({ ...data, redeemWeekdays })} /></Field>
       <PrerequisiteEditor tasks={tasks} value={data.prerequisites} onChange={(prerequisites) => setData({ ...data, prerequisites })} />
       <Field label="解锁成就称号">
         <select value={data.requiredAchievementId} onChange={(e) => setData({ ...data, requiredAchievementId: e.target.value })}>
@@ -2175,9 +2174,10 @@ export function ConfigPortPanel({ onImported }: { onImported: () => Promise<void
       const data = JSON.parse(raw);
       const stats = await api<Record<string, { created: number; skipped: number } | number>>("/config/import", { method: "POST", body: JSON.stringify(data) });
       const lines = Object.entries(stats)
-        .filter(([, value]) => typeof value === "object")
+        .filter(([, value]) => value && typeof value === "object" && !Array.isArray(value))
         .map(([key, value]) => `${key}: 新增 ${(value as any).created}，跳过 ${(value as any).skipped}`);
       if (Number((stats as any).ignoredAssignments || 0) > 0) lines.push(`忽略不存在孩子指派 ${(stats as any).ignoredAssignments} 个`);
+      if (Array.isArray((stats as any).warnings)) lines.push(...(stats as any).warnings);
       setSummary(lines.join("；"));
       await onImported();
     } catch (err) {
@@ -2368,22 +2368,24 @@ export function EditItemForm({ kind, item, children, categories, tasks, achievem
         <>
           <Field label="分类"><select value={data.categoryId} onChange={(e) => setData({ ...data, categoryId: e.target.value })}>{categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select></Field>
           <Field label="周期"><select value={data.period} onChange={(e) => setData({ ...data, period: e.target.value, isRequired: e.target.value === "once" ? false : data.isRequired, submissionDeadlineEnabled: false, submissionDeadline: null })}><option value="daily">每日</option><option value="weekly">每周</option><option value="monthly">每月</option><option value="once">一次性</option></select></Field>
+
+          <Field label="次数"><input type="number" min="1" value={data.limitCount} onChange={(e) => setData({ ...data, limitCount: Number(e.target.value) })} /></Field>
+          <Field group label="启用周几"><WeekdayPicker value={data.enabledWeekdays} onChange={(enabledWeekdays) => setData({ ...data, enabledWeekdays })} /></Field>
+          <Field label="分值"><input type="number" min="0" value={data.points} onChange={(e) => setData({ ...data, points: Number(e.target.value) })} /></Field>
+      <Toggle label="按完成程度给分" checked={data.gradingMode === "completion"} onChange={(checked) => setData({ ...data, gradingMode: checked ? "completion" : "fixed" })} />
+      {data.gradingMode === "completion" && <CompletionStandardsEditor value={data.completionStandards} onChange={(completionStandards) => setData({ ...data, completionStandards })} />}
+          <details className="create-disclosure" open={Boolean(item.is_required || parseSubmissionDeadline(item))}><summary>更多规则</summary><div className="stack">
           <>
             <Toggle label="设置提交截止时间" checked={data.submissionDeadlineEnabled} onChange={(submissionDeadlineEnabled) => setData({ ...data, submissionDeadlineEnabled, submissionDeadline: submissionDeadlineEnabled ? defaultSubmissionDeadline(data.period) : null })} />
             {data.submissionDeadlineEnabled && <SubmissionDeadlineFields period={data.period} value={data.submissionDeadline || defaultSubmissionDeadline(data.period)} onChange={(submissionDeadline) => setData({ ...data, submissionDeadline })} />}
           </>
-          <Field label="次数"><input type="number" min="1" value={data.limitCount} onChange={(e) => setData({ ...data, limitCount: Number(e.target.value) })} /></Field>
-          <Field label="启用周几"><WeekdayPicker value={data.enabledWeekdays} onChange={(enabledWeekdays) => setData({ ...data, enabledWeekdays })} /></Field>
-          <Field label="分值"><input type="number" min="0" value={data.points} onChange={(e) => setData({ ...data, points: Number(e.target.value) })} /></Field>
-      <Toggle label="按完成程度给分" checked={data.gradingMode === "completion"} onChange={(checked) => setData({ ...data, gradingMode: checked ? "completion" : "fixed" })} />
-      {data.gradingMode === "completion" && <CompletionStandardsEditor value={data.completionStandards} onChange={(completionStandards) => setData({ ...data, completionStandards })} />}
           {showRequired && (
             <>
               <Toggle label="必做任务" checked={data.isRequired} onChange={(isRequired) => setData({ ...data, isRequired })} />
               {data.isRequired && (
                 <>
                   <div className="grid two compact-fields">
-                    <Field label="必做次数"><input type="number" min="1" value={data.requiredCount} onChange={(e) => setData({ ...data, requiredCount: Number(e.target.value) })} /></Field>
+                    <Field label="必做次数"><input type="number" min="1" max={data.limitCount} step="1" value={data.requiredCount} onChange={(e) => setData({ ...data, requiredCount: Number(e.target.value) })} /></Field>
                     <Field label="未达标扣分"><input type="number" min="0" value={data.requiredPenaltyPoints} onChange={(e) => setData({ ...data, requiredPenaltyPoints: Number(e.target.value) })} /></Field>
                   </div>
                   <Toggle label="扣分后可补救" checked={data.requiredRemedyEnabled} onChange={(requiredRemedyEnabled) => setData({ ...data, requiredRemedyEnabled })} />
@@ -2398,6 +2400,7 @@ export function EditItemForm({ kind, item, children, categories, tasks, achievem
               )}
             </>
           )}
+          </div></details>
         </>
       )}
       {kind === "reward" && (
@@ -2405,7 +2408,7 @@ export function EditItemForm({ kind, item, children, categories, tasks, achievem
           <Field label="所需积分"><input type="number" min="0" value={data.costPoints} onChange={(e) => setData({ ...data, costPoints: Number(e.target.value) })} /></Field>
           <Field label="限制周期"><select value={data.limitPeriod} onChange={(e) => setData({ ...data, limitPeriod: e.target.value })}><option value="daily">每日</option><option value="weekly">每周</option><option value="monthly">每月</option><option value="once">一次性</option></select></Field>
           {data.limitPeriod !== "once" && <Field label="周期次数"><input type="number" min="1" value={data.limitCount} onChange={(e) => setData({ ...data, limitCount: Number(e.target.value) })} /></Field>}
-          <Field label="核销周几"><WeekdayPicker value={data.redeemWeekdays} onChange={(redeemWeekdays) => setData({ ...data, redeemWeekdays })} /></Field>
+          <Field group label="核销周几"><WeekdayPicker value={data.redeemWeekdays} onChange={(redeemWeekdays) => setData({ ...data, redeemWeekdays })} /></Field>
           <PrerequisiteEditor tasks={tasks} value={data.prerequisites} onChange={(prerequisites) => setData({ ...data, prerequisites })} />
           <Field label="解锁成就称号">
             <select value={data.requiredAchievementId} onChange={(e) => setData({ ...data, requiredAchievementId: e.target.value })}>
@@ -2445,6 +2448,7 @@ export function ChildEditForm({ child, onSave, onCancel }: { child: Child; onSav
       <Field label="出生日期"><input type="date" value={data.birthDate} onChange={(e) => setData({ ...data, birthDate: e.target.value })} /></Field>
       <Toggle label="启用 AI 寄语" checked={data.aiEnabled} onChange={(aiEnabled) => setData({ ...data, aiEnabled })} />
       <Toggle label="启用昨日表现回顾" checked={data.dailyReviewEnabled} onChange={(dailyReviewEnabled) => setData({ ...data, dailyReviewEnabled })} />
+      <p className="muted">未签收时，刷新页面或重新进入会重新计时；签收后当天不再展示。</p>
       <Field label="回顾阅读时间（秒）"><input type="number" min="0" max="300" step="1" value={data.dailyReviewSeconds} disabled={!data.dailyReviewEnabled} onChange={(e) => setData({ ...data, dailyReviewSeconds: Number(e.target.value) })} /></Field>
       <div className="actions"><button className="primary">保存</button><button type="button" className="secondary" onClick={onCancel}>取消</button></div>
     </form>

@@ -18,6 +18,7 @@ describe("schedulerTick shared tick", () => {
     env.DB.prepare("INSERT INTO task_categories (id, owner_id, name, icon_type, icon_value) VALUES ('cat-1', ?, 'Cat', 'emoji', '📚')").bind(pid).run();
     tid = id();
     env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 3, 5)").bind(tid, pid).run();
+    env.DB.prepare("UPDATE tasks SET created_at='2026-06-10T00:00:00.000Z',updated_at='2026-06-10T00:00:00.000Z' WHERE id=?").bind(tid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
   });
 
@@ -37,8 +38,7 @@ describe("schedulerTick shared tick", () => {
     const result = await schedulerTick(env, new Date("2026-06-11T12:00:00.000Z"));
     expect(result).toHaveProperty("requiredPenalties");
     expect(result).toHaveProperty("skipped");
-    expect(result.skipped).toBe(true);
-    expect(result.reason).toBe("outside_midnight_window");
+    expect(result.jobs).toHaveLength(3);
     expect(result.requiredPenalties.settled).toBe(1);
   });
 
@@ -57,7 +57,7 @@ describe("schedulerTick shared tick", () => {
     env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 100, 'manual', 'seed', '2026-06-03')").bind(id(), cid, pid).run();
     const { schedulerTick } = await import("../server/scheduler-tick.mjs");
     const result = await schedulerTick(env, new Date("2026-06-12T00:00:00.000Z"));
-    expect(result.requiredPenalties.settled).toBe(1);
+    expect(result.requiredPenalties.settled).toBe(2);
     const penalty = env.DB.prepare("SELECT * FROM task_required_penalties WHERE task_id=? AND child_id=?").bind(tid, cid).first() as any;
     expect(penalty).not.toBeNull();
   });

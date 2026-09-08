@@ -1,8 +1,25 @@
+import { ensureRedemptionAmountSchema } from "../utils.js";
 import { isWeekdayAllowed, nextPeriodReset, normalizeWeekdays, periodKey, taskSubmissionDeadlineState } from "../../../src/lib/domain.js";
 import { ok, fail, body, id, nowIso, requireRole, timezoneOffsetMinutes, localTimeText, childUsageForPeriod, childUsageCountsForPeriods, childLatestTaskStatuses, rewardLockedByAchievement, lockedRewardIdsByAchievement, unmetRewardPrerequisites, balance, frozenPointsForChild, recalcAchievements, notify, settleExpiredCriticismFreezes, settleRequiredTaskPenalties, activeRemedyCriticisms, activeRequiredPenaltyRemedies, ensureChildScheduleSchema, ensureChildTaskWallOrderSchema, sanitizeSchedulePlanHtml, ensureAchievementSchema, ensureRequiredTaskSchema, childDailyReview, childDailyReviewRequired, acknowledgeChildDailyReview, ensureTaskSetSchema, taskSetForSubmission, listTaskSets, taskSetProgress } from "../utils.js";
 import { loadAiGreetingSnapshot } from "../ai/index.js";
 
 export async function handleChildRoutes(path, method, request, env, actor, ctx) {
+    const run = () => handleChildRoutesInner(path, method, request, env, actor, ctx);
+    if (!["GET", "HEAD"].includes(method) && /^\/(task-submissions|reward-redemptions|child-schedule)(\/|$)/.test(path)) {
+        try {
+            return await env.DB.transaction(async () => {
+                const result = await run();
+                if (result instanceof Response && !result.ok) throw result;
+                return result;
+            });
+        } catch (error) {
+            if (error instanceof Response) return error;
+            throw error;
+        }
+    }
+    return run();
+}
+async function handleChildRoutesInner(path, method, request, env, actor, ctx) {
     if (path === "/child-daily-review/acknowledge" && method === "PATCH") {
         const a = requireRole(actor, ["child"]);
         const input = await body(request);
@@ -82,11 +99,12 @@ export async function handleChildRoutes(path, method, request, env, actor, ctx) 
             if (count >= Number(reward.limit_count))
                 return fail("LIMIT_REACHED", "已达到本周期兑换次数限制", 409);
         }
+        await ensureRedemptionAmountSchema(env);
         const redemptionId = id();
         const ledgerId = id();
         await env.DB.batch([
-            env.DB.prepare("INSERT INTO reward_redemptions (id, reward_id, child_id, parent_id, period_key, requested_at, status) VALUES (?, ?, ?, ?, ?, ?, 'pending')")
-                .bind(redemptionId, reward.id, a.id, a.parent_id, pkey, requestedAt),
+            env.DB.prepare("INSERT INTO reward_redemptions (id, reward_id, child_id, parent_id, period_key, requested_at, status, charged_points) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)")
+                .bind(redemptionId, reward.id, a.id, a.parent_id, pkey, requestedAt, Number(reward.cost_points)),
             env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key, note) VALUES (?, ?, ?, ?, 'reward', ?, ?, ?)")
                 .bind(ledgerId, a.id, a.parent_id, -Number(reward.cost_points), redemptionId, pkey, "兑换奖励")
         ]);

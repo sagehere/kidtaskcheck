@@ -326,7 +326,7 @@ describe("Parent delegate accounts", () => {
     expect(shownPayload.data.achievements.map((item: any) => item.id)).toContain(achievementId);
   });
 
-  it("imports config as disabled and ignores missing child assignments", async () => {
+  it("imports explicit active state and reports missing child assignments", async () => {
     const parentActor = { type: "user", role: "parent", id: pid, displayName: "Parent A", operatorLabel: "妈妈" };
     const payload = {
       tasks: [{ title: "Imported Task", category_name: "Cat", period: "daily", points: 2, submission_deadline: { time: "18:00" }, assignee_names: ["Child A", "Missing"], is_active: 1 }],
@@ -338,9 +338,9 @@ describe("Parent delegate accounts", () => {
     expect(imported!.status).toBe(200);
     const stats = await imported!.json();
     expect(stats.data.ignoredAssignments).toBe(2);
-    expect((env.DB.prepare("SELECT is_active FROM tasks WHERE title='Imported Task'").first() as any).is_active).toBe(0);
-    expect((env.DB.prepare("SELECT is_active FROM rewards WHERE title='Imported Reward'").first() as any).is_active).toBe(0);
-    expect((env.DB.prepare("SELECT is_active FROM feedback_templates WHERE title='Imported Praise'").first() as any).is_active).toBe(0);
+    expect((env.DB.prepare("SELECT is_active FROM tasks WHERE title='Imported Task'").first() as any).is_active).toBe(1);
+    expect((env.DB.prepare("SELECT is_active FROM rewards WHERE title='Imported Reward'").first() as any).is_active).toBe(1);
+    expect((env.DB.prepare("SELECT is_active FROM feedback_templates WHERE title='Imported Praise'").first() as any).is_active).toBe(1);
     const assignees = env.DB.prepare("SELECT COUNT(*) v FROM task_assignees ta JOIN tasks t ON t.id=ta.task_id WHERE t.title='Imported Task'").first() as any;
     expect(Number(assignees.v)).toBe(1);
     expect(env.DB.prepare("SELECT submission_deadline_json FROM tasks WHERE title='Imported Task'").first()).toMatchObject({ submission_deadline_json: JSON.stringify({ time: "18:00" }) });
@@ -796,11 +796,11 @@ describe("Parent AI Service Validation", () => {
     await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test" }), env, actor);
     const fetchMock = stubChat("Scheduled weekly");
     const result = await runScheduledAiRefresh(env, new Date("2026-06-07T16:00:00.000Z"));
-    expect(result.jobs.map((job: any) => job.jobType)).toEqual(["greeting_daily", "report_weekly"]);
+    expect(result.jobs.map((job: any) => job.jobType)).toEqual(["greeting_daily", "report_weekly", "report_monthly"]);
     expect(result.jobs.every((job: any) => job.skipped === false)).toBe(true);
-    expect(result.jobs.map((job: any) => job.enqueued)).toEqual([1, 1]);
-    expect(result.queue.completed).toBe(2);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.jobs.map((job: any) => job.enqueued)).toEqual([1, 1, 1]);
+    expect(result.queue.completed).toBe(3);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     const weeklyKey = reportWindowRange("weekly", "2026-06-07T00:00:00.000Z", 480).label;
     const commentary = env.DB.prepare("SELECT commentary FROM ai_report_commentaries WHERE child_id=? AND period_type='weekly' AND period_key=?").bind(childId, weeklyKey).first() as any;
     expect(commentary.commentary).toBe("Scheduled weekly");
@@ -811,7 +811,7 @@ describe("Parent AI Service Validation", () => {
     const second = await runScheduledAiRefresh(env, new Date("2026-06-07T16:30:00.000Z"));
     expect(second.jobs.every((job: any) => job.skipped === true)).toBe(true);
     expect(second.queue.empty).toBe(true);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
   it("runs first-of-month scheduled refresh for previous monthly commentary", async () => {
     const actor = { type: "user", role: "parent", id: parentId };
@@ -819,13 +819,13 @@ describe("Parent AI Service Validation", () => {
     await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test" }), env, actor);
     const fetchMock = stubChat("Scheduled monthly");
     const result = await runScheduledAiRefresh(env, new Date("2026-06-30T16:00:00.000Z"));
-    expect(result.jobs.map((job: any) => job.jobType)).toEqual(["greeting_daily", "report_monthly"]);
-    expect(result.jobs.map((job: any) => job.enqueued)).toEqual([1, 1]);
-    expect(result.queue.completed).toBe(2);
+    expect(result.jobs.map((job: any) => job.jobType)).toEqual(["greeting_daily", "report_weekly", "report_monthly"]);
+    expect(result.jobs.map((job: any) => job.enqueued)).toEqual([1, 1, 1]);
+    expect(result.queue.completed).toBe(3);
     const monthlyKey = reportWindowRange("monthly", "2026-06-15T00:00:00.000Z", 480).label;
     const row = env.DB.prepare("SELECT commentary FROM ai_report_commentaries WHERE child_id=? AND period_type='monthly' AND period_key=?").bind(childId, monthlyKey).first() as any;
     expect(row.commentary).toBe("Scheduled monthly");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
   it("retries AI rate limits and logs final queue failure", async () => {
     const actor = { type: "user", role: "parent", id: parentId };
@@ -834,20 +834,20 @@ describe("Parent AI Service Validation", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("rate limited", { status: 429 })));
 
     const scheduled = await runScheduledAiRefresh(env, new Date("2026-06-07T16:00:00.000Z"));
-    expect(scheduled.queue.retried).toBe(2);
+    expect(scheduled.queue.retried).toBe(3);
     let rows = env.DB.prepare("SELECT type, status, retry_count, error_code FROM ai_generation_queue ORDER BY type").all().results as any[];
     expect(rows.every((row) => row.status === "pending")).toBe(true);
     expect(rows.every((row) => row.retry_count === 1)).toBe(true);
     expect(rows.every((row) => row.error_code === "AI_RATE_LIMITED")).toBe(true);
 
     env.DB.prepare("UPDATE ai_generation_queue SET retry_count=2, next_attempt_at='2000-01-01T00:00:00.000Z'").run();
-    const processed = await processAiGenerationQueue(env, { offset: 480, maxJobs: 2, intervalMs: 0 } as any);
-    expect(processed.failed).toBe(2);
+    const processed = await processAiGenerationQueue(env, { offset: 480, maxJobs: 3, intervalMs: 0 } as any);
+    expect(processed.failed).toBe(3);
     rows = env.DB.prepare("SELECT status, retry_count FROM ai_generation_queue").all().results as any[];
     expect(rows.every((row) => row.status === "failed")).toBe(true);
     expect(rows.every((row) => row.retry_count === 3)).toBe(true);
     const logs = env.DB.prepare("SELECT source, message FROM system_error_logs WHERE source='ai_queue'").all().results as any[];
-    expect(logs.length).toBe(2);
+    expect(logs.length).toBe(3);
     expect(logs[0].message).toContain("429");
   });
   it("does not call the AI provider for non-retryable queued jobs", async () => {
@@ -855,7 +855,7 @@ describe("Parent AI Service Validation", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     const scheduled = await runScheduledAiRefresh(env, new Date("2026-06-07T16:00:00.000Z"));
-    expect(scheduled.jobs.map((job: any) => job.enqueued)).toEqual([0, 0]);
+    expect(scheduled.jobs.map((job: any) => job.enqueued)).toEqual([0, 0, 0]);
     expect(fetchMock).not.toHaveBeenCalled();
   });
   it("previews AI content without writing caches", async () => {

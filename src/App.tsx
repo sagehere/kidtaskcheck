@@ -48,6 +48,7 @@ function Login({ onDone }: { onDone: () => void }) {
           <input type="checkbox" checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} />
           <span>记住我</span>
         </label>
+        <small className="muted">不勾选时保持登录 180 天；勾选后约 10 年，并在访问时自动续期。共享设备请主动退出。</small>
         {error && <div className="error">{error}</div>}
         <button className="primary" type="submit">
           <Shield size={18} />

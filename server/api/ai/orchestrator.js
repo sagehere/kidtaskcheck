@@ -1,5 +1,5 @@
 import { periodKey, reportWindowRange } from "../../../src/lib/domain.js";
-import { nowIso, balance, timezoneOffsetMinutes, ensureRequiredTaskSchema, ensureChildScheduleSchema, ensureTaskSetSchema, listTaskSets, schedulePlanHtmlToText, withLedgerSources } from "../utils.js";
+import { activeAiChild, nowIso, balance, timezoneOffsetMinutes, ensureRequiredTaskSchema, ensureChildScheduleSchema, ensureTaskSetSchema, listTaskSets, schedulePlanHtmlToText, withLedgerSources } from "../utils.js";
 import { getParentAiServiceConfig, aiConfigHash, aiReportConfigHash, ensureAiReportCommentaries } from "./cache.js";
 import { buildDailyGreetingPrompt, buildReportAiPrompt, previousDayReportSummary } from "./prompt.js";
 import { callParentAiService, callParentAiServiceForReport, callParentImageService } from "./providers.js";
@@ -181,6 +181,7 @@ export function buildCartoonReportPrompt(child, reportData, config, periodType) 
 }
 
 export async function generateParentAiGreeting(env, child, offset, forceRefresh = false, options = {}) {
+    if (!await activeAiChild(env,child.parent_id,child.id)) throw new NonRetryableError("child_inactive");
     if (!child.ai_enabled)
         throw new NonRetryableError("ai_disabled");
     const config = await getParentAiServiceConfig(env, child.parent_id);
@@ -213,14 +214,19 @@ ORDER BY r.cost_points, r.created_at DESC`).bind(child.id, child.parent_id).all(
         return "";
     const greeting = await callParentAiService(env, aiPrompt, config, options.ai || {});
     if (greeting && options.cache !== false) {
-        await env.DB.prepare("INSERT OR REPLACE INTO ai_child_greetings (child_id, previous_week_key, config_hash, greeting, generated_at) VALUES (?, ?, ?, ?, ?)")
+        const write = () => env.DB.prepare("INSERT OR REPLACE INTO ai_child_greetings (child_id, previous_week_key, config_hash, greeting, generated_at) VALUES (?, ?, ?, ?, ?)")
             .bind(child.id, dayKey, hash, greeting, now)
             .run();
+        await (options.commitCache ? options.commitCache(write) : env.DB.transaction(async () => {
+            if (!await activeAiChild(env,child.parent_id,child.id)) throw new NonRetryableError("child_inactive");
+            return write();
+        }));
     }
     return greeting;
 }
 
 export async function generateReportCommentary(env, child, periodType, periodKey, offset, forceRefresh = false, options = {}) {
+    if (!await activeAiChild(env,child.parent_id,child.id)) throw new NonRetryableError("child_inactive");
     if (!child?.ai_enabled) throw new NonRetryableError("ai_disabled");
     const config = await getParentAiServiceConfig(env, child.parent_id);
     if (!config.baseUrl || !config.apiKey || !config.model) throw new NonRetryableError("ai_config_incomplete");
@@ -241,14 +247,18 @@ export async function generateReportCommentary(env, child, periodType, periodKey
         ? await callParentAiService(env, aiPrompt, config, { maxTokens: 600, noTruncate: true, ...options.ai })
         : await callParentAiServiceForReport(env, aiPrompt, config);
     if (commentary && options.cache !== false) {
-        await env.DB.prepare("INSERT OR REPLACE INTO ai_report_commentaries (child_id, parent_id, period_key, period_type, config_hash, commentary, generated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        const write = () => env.DB.prepare("INSERT OR REPLACE INTO ai_report_commentaries (child_id, parent_id, period_key, period_type, config_hash, commentary, generated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
             .bind(child.id, child.parent_id, periodKey, periodType, hash, commentary, now)
             .run();
+        await (options.commitCache ? options.commitCache(write) : env.DB.transaction(async () => {
+            if (!await activeAiChild(env,child.parent_id,child.id)) throw new NonRetryableError("child_inactive");
+            return write();
+        }));
     }
     return commentary;
 }
 
-export async function generateCartoonReportImage(env, child, periodType, range) {
+export async function generateCartoonReportImage(env, child, periodType, range, options = {}) {
     if (!child?.ai_enabled) throw new NonRetryableError("ai_disabled");
     const config = await getParentAiServiceConfig(env, child.parent_id);
     if (!config.imageBaseUrl || !config.imageApiKey || !config.imageModel || !config.imagePrompt) {
@@ -260,7 +270,7 @@ export async function generateCartoonReportImage(env, child, periodType, range) 
     try {
         const textConfig = await getParentAiServiceConfig(env, child.parent_id);
         if (textConfig.baseUrl && textConfig.apiKey && textConfig.model) {
-            aiCommentary = await generateReportCommentary(env, child, periodType, range.label, offset, false, { range });
+            aiCommentary = await generateReportCommentary(env, child, periodType, range.label, offset, false, { range, commitCache:options.commitCache });
         }
     } catch {
         aiCommentary = "";

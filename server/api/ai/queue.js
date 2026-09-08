@@ -1,3 +1,4 @@
+import { activeAiChild } from "../utils.js";
 import { nowIso, id, ensureColumn, logSystemError, oncePerDb } from "../utils.js";
 import { generateParentAiGreeting, generateReportCommentary, NonRetryableError } from "./orchestrator.js";
 import { AiProviderError } from "./providers.js";
@@ -25,6 +26,7 @@ async function ensureAiGenerationQueueNow(env) {
     await ensureColumn(env, "ai_generation_queue", "error_code", "error_code TEXT");
     await ensureColumn(env, "ai_generation_queue", "next_attempt_at", "next_attempt_at TEXT");
     await ensureColumn(env, "ai_generation_queue", "locked_until", "locked_until TEXT");
+    await ensureColumn(env, "ai_generation_queue", "lease_token", "lease_token TEXT");
     await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_queue_unique_job ON ai_generation_queue(parent_id, child_id, type, period_key)").run();
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_queue_ready ON ai_generation_queue(status, next_attempt_at, created_at)").run();
 }
@@ -32,8 +34,13 @@ export function ensureAiGenerationQueue(env) {
     return oncePerDb(env, "ai-generation-queue", () => ensureAiGenerationQueueNow(env));
 }
 
-export async function enqueueAiGenerationJob(env, { parentId, childId, type, periodKey }) {
+export async function enqueueAiGenerationJob(env, input) {
     await ensureAiGenerationQueue(env);
+    return env.DB.transaction(() => enqueueAiGenerationJobInner(env,input));
+}
+async function enqueueAiGenerationJobInner(env, { parentId, childId, type, periodKey }) {
+    await ensureAiGenerationQueue(env);
+    if (!await activeAiChild(env,parentId,childId)) return false;
     const createdAt = nowIso();
     const result = await env.DB.prepare(`INSERT OR IGNORE INTO ai_generation_queue
 (id, parent_id, child_id, type, period_key, status, retry_count, max_retries, created_at, next_attempt_at)
@@ -109,7 +116,7 @@ async function reserveNextJob(env, now, lockMs) {
     await ensureAiGenerationQueue(env);
     await env.DB.prepare(`UPDATE ai_generation_queue
 SET status='pending', locked_until=NULL
-WHERE status='processing' AND locked_until IS NOT NULL AND locked_until<?`)
+WHERE status='processing' AND locked_until IS NOT NULL AND locked_until<=?`)
         .bind(now)
         .run();
     const job = await env.DB.prepare(`SELECT * FROM ai_generation_queue
@@ -119,43 +126,45 @@ LIMIT 1`)
         .bind(now)
         .first();
     if (!job) return null;
+    const leaseToken = id();
     const lockUntil = new Date(Date.parse(now) + lockMs).toISOString();
     const result = await env.DB.prepare(`UPDATE ai_generation_queue
-SET status='processing', started_at=?, locked_until=?
+SET status='processing', started_at=?, locked_until=?, lease_token=?
 WHERE id=? AND status='pending'`)
-        .bind(now, lockUntil, job.id)
+        .bind(now, lockUntil, leaseToken, job.id)
         .run();
     if ((result?.meta?.changes || 0) < 1) return null;
-    return { ...job, status: "processing", started_at: now, locked_until: lockUntil };
+    return { ...job, status: "processing", started_at: now, locked_until: lockUntil, lease_token: leaseToken };
 }
 
-async function loadChild(env, job) {
-    return env.DB.prepare("SELECT id, parent_id, display_name, ai_enabled, gender, birth_date FROM children WHERE id=? AND parent_id=? AND deleted_at IS NULL")
-        .bind(job.child_id, job.parent_id)
-        .first();
+async function ownsLease(env, job) {
+    return !!await env.DB.prepare("SELECT 1 FROM ai_generation_queue WHERE id=? AND status='processing' AND lease_token=? AND locked_until>?").bind(job.id,job.lease_token,nowIso()).first();
 }
-
+async function commitWithLease(env, job, write) {
+    return env.DB.transaction(async () => {
+        if (!await ownsLease(env,job)) throw new NonRetryableError("lease_lost");
+        if (!await activeAiChild(env,job.parent_id,job.child_id)) throw new NonRetryableError("child_inactive");
+        return write();
+    });
+}
 async function runJob(env, job, offset, ranges) {
-    const child = await loadChild(env, job);
+    const child = await activeAiChild(env, job.parent_id, job.child_id);
     if (!child) throw new NonRetryableError("child_missing");
     const aiOptions = { throwOnError: true };
     if (job.type === "greeting") {
-        return generateParentAiGreeting(env, child, offset, true, { ai: aiOptions, periodKey: job.period_key });
+        return generateParentAiGreeting(env, child, offset, true, { ai: aiOptions, periodKey: job.period_key, input: new Date(Date.parse(job.period_key+"T12:00:00Z")-offset*60000).toISOString(), commitCache:(write) => commitWithLease(env,job,write) });
     }
     const periodType = job.type === "report_monthly" ? "monthly" : "weekly";
     return generateReportCommentary(env, child, periodType, job.period_key, offset, true, {
         range: ranges?.[`${job.type}:${job.period_key}`] || rangeFromPeriodKey(job.type, job.period_key, offset),
-        ai: aiOptions
+        ai: aiOptions, commitCache:(write) => commitWithLease(env,job,write)
     });
 }
 
 async function completeJob(env, job, generated) {
-    await env.DB.prepare(`UPDATE ai_generation_queue
-SET status='completed', last_error=NULL, error_code=NULL, locked_until=NULL, completed_at=?
-WHERE id=?`)
-        .bind(nowIso(), job.id)
-        .run();
-    return !!generated;
+    return commitWithLease(env,job,() => env.DB.prepare(`UPDATE ai_generation_queue
+SET status='completed', last_error=NULL,error_code=NULL,locked_until=NULL,completed_at=?
+WHERE id=? AND status='processing' AND lease_token=?`).bind(nowIso(),job.id,job.lease_token).run());
 }
 
 async function failJob(env, job, info) {
@@ -164,11 +173,12 @@ async function failJob(env, job, info) {
     const canRetry = info.retryable && retryCount < maxRetries;
     const status = canRetry ? "pending" : "failed";
     const nextAttemptAt = canRetry ? new Date(Date.now() + retryDelayMs(retryCount - 1)).toISOString() : null;
-    await env.DB.prepare(`UPDATE ai_generation_queue
+    const changed = await env.DB.prepare(`UPDATE ai_generation_queue
 SET status=?, retry_count=?, error_code=?, last_error=?, next_attempt_at=?, locked_until=NULL, completed_at=?
-WHERE id=?`)
-        .bind(status, retryCount, info.code, info.message.slice(0, 500), nextAttemptAt, status === "failed" ? nowIso() : null, job.id)
+WHERE id=? AND status='processing' AND lease_token=? AND locked_until>?`)
+        .bind(status, retryCount, info.code, info.message.slice(0, 500), nextAttemptAt, status === "failed" ? nowIso() : null, job.id, job.lease_token, nowIso())
         .run();
+    if (!changed.meta.changes) return null;
     if (status === "failed") {
         await logSystemError(env, {
             source: "ai_queue",
@@ -196,7 +206,7 @@ function sleep(ms) {
 export async function processAiGenerationQueue(env, { offset = 480, ranges = {}, maxJobs = undefined, intervalMs = undefined, lockMs = DEFAULT_LOCK_MS } = {}) {
     const limit = Number.isFinite(Number(maxJobs)) ? Number(maxJobs) : Number(env.AI_QUEUE_MAX_JOBS || 20);
     const delay = Number.isFinite(Number(intervalMs)) ? Number(intervalMs) : Number(env.AI_QUEUE_INTERVAL_MS ?? (env.ENVIRONMENT === "test" ? 0 : 2000));
-    const stats = { processed: 0, completed: 0, failed: 0, retried: 0, empty: false };
+    const stats = { processed: 0, completed: 0, failed: 0, retried: 0, empty: false, superseded: 0 };
     for (let index = 0; index < limit; index++) {
         const job = await reserveNextJob(env, nowIso(), lockMs);
         if (!job) {
@@ -210,7 +220,8 @@ export async function processAiGenerationQueue(env, { offset = 480, ranges = {},
             stats.completed++;
         } catch (error) {
             const retrying = await failJob(env, job, errorInfo(error));
-            if (retrying) stats.retried++;
+            if (retrying === null) stats.superseded++;
+            else if (retrying) stats.retried++;
             else stats.failed++;
         }
         if (index < limit - 1) await sleep(delay);

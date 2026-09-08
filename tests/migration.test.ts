@@ -3,13 +3,31 @@ import { readFileSync, readdirSync } from "fs";
 import { join } from "path";
 import { SqliteTestDb } from "./helpers/sqlite-test-db";
 import { repairSqlite0002 } from "../scripts/sqlite-repair-0002.mjs";
+import { ensureRedemptionAmountSchema, historicalActivityIncomplete, ensureRequiredSettlementProgress } from "../server/api/utils.js";
+import { ensureAiGenerationQueue } from "../server/api/ai/queue.js";
 
 const MIGRATIONS_DIR = join(__dirname, "../migrations");
 
 describe("Task 35: Migration Smoke Test", () => {
+  it.each(["migrations", "runtime"])("upgrades old accounting and AI schemas through %s without guessing missing history", async (mode) => {
+    const db = new SqliteTestDb();
+    try {
+      const files=readdirSync(MIGRATIONS_DIR).filter(f=>f.endsWith('.sql')).sort();
+      for(const file of files.filter(f=>f<'0039')) db.exec(readFileSync(join(MIGRATIONS_DIR,file),'utf8'));
+      db.exec("INSERT INTO users (id,username,password_hash,role,display_name) VALUES ('p','p','x','parent','P'); INSERT INTO children (id,parent_id,username,password_hash,display_name) VALUES ('c','p','c','x','C'); INSERT INTO rewards (id,parent_id,title,cost_points,limit_period) VALUES ('r','p','Changed price',99,'none'); INSERT INTO reward_redemptions (id,reward_id,child_id,parent_id,period_key,status,requested_at) VALUES ('known','r','c','p','none','redeemed','2025-01-01T00:00:00Z'),('unknown','r','c','p','none','redeemed','2025-01-01T00:00:00Z'); INSERT INTO point_ledger (id,child_id,parent_id,amount,source_type,source_id) VALUES ('debit','c','p',-7,'reward','known'); INSERT INTO activity_archives (id,parent_id,child_id,month_key,net_points,tasks_approved,rewards_requested) VALUES ('old','p','c','2025-01',12,3,1)");
+      const env={DB:db,ENVIRONMENT:'test'};
+      if(mode==='migrations') for(const file of files.filter(f=>f>='0039')) db.exec(readFileSync(join(MIGRATIONS_DIR,file),'utf8'));
+      else { await ensureRedemptionAmountSchema(env); await ensureRequiredSettlementProgress(env); await ensureAiGenerationQueue(env); }
+      expect(await historicalActivityIncomplete(env,'p','c')).toBe(true);
+      expect(db.prepare("SELECT charged_points FROM reward_redemptions WHERE id='known'").first().charged_points).toBe(7);
+      expect(db.prepare("SELECT charged_points FROM reward_redemptions WHERE id='unknown'").first().charged_points).toBeNull();
+      expect(db.prepare("SELECT SUM(amount) n FROM point_ledger").first().n).toBe(-7);
+      expect(db.prepare("PRAGMA table_info(ai_generation_queue)").all().results.map((r:any)=>r.name)).toContain('lease_token');
+    } finally { db.close(); }
+  });
   it("all migration files apply sequentially on empty DB without errors", () => {
     const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith(".sql")).sort();
-    expect(files.length).toBe(39);
+    expect(files.length).toBe(42);
     const db = new SqliteTestDb();
     for (const file of files) {
       const sql = readFileSync(join(MIGRATIONS_DIR, file), "utf8");

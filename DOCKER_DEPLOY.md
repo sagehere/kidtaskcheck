@@ -36,12 +36,14 @@ Create a Proxy Host:
 
 - Domain Names: your app domain
 - Scheme: `http`
-- Forward Hostname / IP: `127.0.0.1`
-- Forward Port: `3000`
+- Forward Hostname / IP: the Docker host address reachable from the proxy (`127.0.0.1` only when the proxy runs directly on that host)
+- Forward Port: `100` for the included `100:3000` mapping
 - SSL: request a certificate
 - Force SSL: enabled
 
 `APP_URL` in `docker-compose.yml` must match the public URL.
+
+If both containers share a Docker network, use the app service name and container port `3000` instead. Inside an Nginx Proxy Manager container, `127.0.0.1` points to that proxy container, not the app or Docker host.
 
 ## Update
 
@@ -76,10 +78,6 @@ docker compose logs -f app
 
 ## Backups
 
-```bash
-mkdir -p backups
-docker compose exec app node -e "import { DatabaseSync } from 'node:sqlite'; const db = new DatabaseSync('/app/data/taskcheck.sqlite'); db.exec(\"VACUUM INTO '/app/data/backup.sqlite'\"); db.close();"
-cp data/backup.sqlite backups/taskcheck-$(date +%F).sqlite
-```
+Use the canonical [online backup and restore procedure](README.md#数据备份). It creates a separate SQLite snapshot with a new filename for each run.
 
 Never store `data/`, `backups/`, or SQLite database files in Git.

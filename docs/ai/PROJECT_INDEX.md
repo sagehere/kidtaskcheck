@@ -1,6 +1,6 @@
 # PROJECT_INDEX
 
-最近更新：2026-07-22
+最近更新：2026-09-07
 
 ## 项目简介
 
@@ -17,6 +17,7 @@
 - AI：OpenAI-compatible text/image provider flow，后端队列、缓存和定时刷新在 `server/api/ai`
 - 测试：Vitest，SQLite 内存测试辅助在 `tests/helpers/sqlite-test-db.ts`
 - 部署：Docker Compose，镜像 `ghcr.io/sagehere/kidtaskcheck:latest`
+- 运行时：Node.js 24（与 Dockerfile 一致，使用内置 node:sqlite）。
 
 ## 主要目录
 
@@ -43,6 +44,8 @@
 - 安装依赖：`npm install`
 - 构建：`npm run build`
 - 测试：`npm test`
+- 定向测试：`npm test -- tests/navigation.test.tsx`
+- 原生后端语法验证：`node --check server/api/utils.js`
 - 完整验证：`npm run build && npm test`
 - Vite 开发：`npm run dev`
 - 本地 Node 服务：`npm run server`
@@ -52,11 +55,15 @@
 - SQLite 验证：`npm run db:verify:sqlite`
 - Docker 更新：`docker compose pull && docker compose up -d`
 
+以上为应用命令；本工作站 shell 使用 RTK 包装，见 [AGENTS.md](../../AGENTS.md)。PowerShell 启用内置调度时先设置 `$env:ENABLE_BUILTIN_SCHEDULER="true"`，再运行服务；等号前缀写法适用于 Bash。
+
+部署与备份：[README](../../README.md)、[Docker 网络配置](../../DOCKER_DEPLOY.md)。用户操作：[USER_MANUAL](../../USER_MANUAL.md)。
+
 ## 核心业务流与不变量
 
 - 登录分流：`/auth/login` 创建会话，`/auth/me` 决定 admin、parent/parent_delegate 或 child 应用；退出清除会话 cookie。
 - 任务审核：孩子提交任务，家长审核后才写入任务积分账本并通知；审核必须幂等，完成程度任务必须选择已配置档位。
-- 奖励兑换：孩子兑换先冻结/扣减积分，家长核销、取消或退款按既有账本语义结算；奖励、任务和成就的跨家庭查询必须在 SQL 层以 `parent_id` 隔离。
+- 奖励兑换：孩子兑换时立即扣分；冻结积分用于可补救处罚。家长核销、取消或退款按账本语义结算；奖励、任务和成就的跨家庭查询必须在 SQL 层以 `parent_id` 隔离。
 - 反馈与补救：表扬/批评写入账本和通知；可补救批评、必做扣分均可冻结积分，补救、超时或确认后结算，撤回保留审计语义。
 - 必做任务：周期结束由共享 scheduler tick 幂等结算，同一任务/孩子/周期最多一条扣分记录；余额永远由 `point_ledger` 聚合，不维护可漂移的余额字段。
 - AI：问候、报告和三类图片均由持久队列处理；前端只读缓存/任务状态，scheduler 会恢复 pending 或过期 processing 作业。
@@ -64,13 +71,6 @@
 
 ## AI 维护入口说明
 
-后续 Codex 维护必须从这里开始：
+从本文件进入 [FEATURE_INDEX](FEATURE_INDEX.md)，按功能定位 P0/P1/P2。维护、工具降级和发布流程统一以 [AGENTS.md](../../AGENTS.md) 为准。
 
-1. 先读本文件，确认项目形态、技术栈、常用命令和目录边界。
-2. 再读 `docs/ai/FEATURE_INDEX.md`，定位用户请求对应的功能单元。
-3. 优先读取该功能单元的 P0 文件。
-4. 只有在 P0 不足以解释或修改问题时，才读取 P1/P2，并说明原因。
-5. 修改业务代码后，必须更新对应功能单元的索引和 `docs/ai/CHANGELOG_AI.md`。
-6. 如果索引与代码冲突，以代码为准，并把索引修正到当前事实。
-
-禁止为了“先了解一下”默认读取全项目、生成目录、依赖目录、大日志或 `.git`。
+上述不变量包含目标要求，不是无缺陷保证。已确认的结算、导入导出、重试等问题和验证边界见 [BUSINESS_AUDIT](BUSINESS_AUDIT.md)。

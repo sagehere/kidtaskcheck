@@ -116,7 +116,7 @@ describe("Child daily review", () => {
   it("attributes overnight required-task penalties and notifications to the completed business day", async () => {
     const taskId = id();
     env.DB.prepare("INSERT INTO task_categories (id, owner_id, name, icon_type, icon_value) VALUES ('review-penalty-category', ?, 'Category', 'emoji', '⭐')").bind(parentId).run();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, category_id, title, points, period, limit_count, point_type, enabled_weekdays, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'review-penalty-category', 'Required task', 1, 'daily', 1, 'earn', '[0,1,2,3,4,5,6]', 1, 1, 5, '2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z')").bind(taskId, parentId).run();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, category_id, title, points, period, limit_count, point_type, enabled_weekdays, is_required, required_count, required_penalty_points, created_at, updated_at) VALUES (?, ?, 'review-penalty-category', 'Required task', 1, 'daily', 1, 'earn', '[0,1,2,3,4,5,6]', 1, 1, 5, '2026-08-15T00:00:00.000Z', '2026-08-15T00:00:00.000Z')").bind(taskId, parentId).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(taskId, childId).run();
     env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, created_at) VALUES (?, ?, ?, 10, 'manual', 'seed', '2000-01-01T00:00:00.000Z')").bind(id(), childId, parentId).run();
 

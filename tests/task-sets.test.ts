@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, vi, beforeEach, describe, expect, it } from "vitest";
 import { resetTestEnv } from "./helpers/setup";
 import { ensureAdmin, hashPassword, id } from "../server/api/utils.js";
 import { handleChildRoutes } from "../server/api/routes/child.js";
@@ -15,7 +15,10 @@ describe("task sets", () => {
   const parent = () => ({ type: "user", role: "parent", id: parentId, displayName: "家长" });
   const child = () => ({ type: "child", role: "child", id: childId, parent_id: parentId, displayName: "孩子" });
 
+  afterEach(() => vi.useRealTimers());
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-08-31T00:00:00.000Z"));
     env = resetTestEnv();
     await ensureAdmin(env);
     parentId = id(); childId = id(); taskA = id(); taskB = id();
@@ -31,6 +34,7 @@ describe("task sets", () => {
   });
 
   async function submitAndApprove(taskId: string, completionLabel?: string) {
+    vi.setSystemTime(Date.now() + 1);
     const submitted = await safe(handleChildRoutes, "/task-submissions", "POST", request("POST", "/task-submissions", { taskId }), env, child());
     expect(submitted!.status).toBe(200);
     const sub = env.DB.prepare("SELECT id FROM task_submissions WHERE task_id=? ORDER BY submitted_at DESC, id DESC LIMIT 1").bind(taskId).first() as any;
@@ -102,6 +106,7 @@ describe("task sets", () => {
   it("settles a completed time window exactly once in the scheduler", async () => {
     const set = await createWindow([taskA]);
     approvedWindowSubmission(set.id, taskA, 5);
+    vi.setSystemTime(new Date("2026-09-02T00:00:00.000Z"));
     const first = await schedulerTick(env, new Date("2026-09-02T00:00:00.000Z"));
     expect(first.taskSetWindows.settled).toBe(1);
     expect(env.DB.prepare("SELECT amount FROM point_ledger WHERE source_type='task_set'").first()).toMatchObject({ amount: 5 });
@@ -112,6 +117,7 @@ describe("task sets", () => {
   it("creates a parent decision and releases approved task points on demand", async () => {
     const set = await createWindow([taskA, taskB]);
     approvedWindowSubmission(set.id, taskA, 5);
+    vi.setSystemTime(new Date("2026-09-02T00:00:00.000Z"));
     const scheduled = await schedulerTick(env, new Date("2026-09-02T00:00:00.000Z"));
     expect(scheduled.taskSetWindows.awaitingDecision).toBe(1);
     const settlement = env.DB.prepare("SELECT id, status FROM task_set_settlements WHERE task_set_id=?").bind(set.id).first() as any;

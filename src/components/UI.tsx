@@ -1,7 +1,9 @@
+import { toDate } from "../lib/domain";
 import { ReactNode, useEffect } from "react";
 import { Check, Trash2 } from "lucide-react";
 
-export function Field(props: { label: string; children: ReactNode }) {
+export function Field(props: { label: string; children: ReactNode; group?: boolean }) {
+  if (props.group) return <fieldset className="field field-group"><legend>{props.label}</legend>{props.children}</fieldset>;
   return (
     <label className="field">
       <span>{props.label}</span>
@@ -89,7 +91,7 @@ export function WeekdayPicker({ value, onChange }: { value: number[]; onChange: 
   return (
     <div className="weekday-picker">
       {WEEKDAY_OPTIONS_LOCAL.map((option) => (
-        <button key={option.value} type="button" className={selected.includes(option.value) ? "active" : ""} onClick={() => toggle(option.value)}>
+        <button key={option.value} type="button" aria-pressed={selected.includes(option.value)} className={selected.includes(option.value) ? "active" : ""} onClick={() => toggle(option.value)}>
           {option.label}
         </button>
       ))}
@@ -124,7 +126,7 @@ export function formatReset(resetAt?: string | null, label = "距重置", empty 
 
 export function formatTime(value?: string | null) {
   if (!value) return "";
-  return new Date(value).toLocaleString("zh-CN", { hour12: false });
+  return toDate(value).toLocaleString("zh-CN", { hour12: false });
 }
 
 export function normalizeWeekdaysLocal(value: unknown) {

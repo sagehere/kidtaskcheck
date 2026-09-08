@@ -1,3 +1,11 @@
+# 2026-09-09
+
+- 类型：功能优化
+- 任务：儿童成就墙最多展示 3 个称号，支持从仓库自主替换。
+- 修改文件：`src/ChildApp.tsx`、`server/api/{utils.js,routes/child.js}`、`tests/api.test.ts`、功能索引。
+- 行为：新成就在有空位时自动展示，满额时进入仓库；历史超额保留最新三个；展示请求在事务内校验名额并返回 `ACHIEVEMENT_DISPLAY_LIMIT`。
+- 验证：`npm test -- --run tests/api.test.ts`、`node --check server/api/utils.js`、`node --check server/api/routes/child.js`、`npm run build`。
+
 # 2026-08-31
 
 - 类型：功能新增

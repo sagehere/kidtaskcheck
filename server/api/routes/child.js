@@ -5,7 +5,7 @@ import { loadAiGreetingSnapshot } from "../ai/index.js";
 
 export async function handleChildRoutes(path, method, request, env, actor, ctx) {
     const run = () => handleChildRoutesInner(path, method, request, env, actor, ctx);
-    if (!["GET", "HEAD"].includes(method) && /^\/(task-submissions|reward-redemptions|child-schedule)(\/|$)/.test(path)) {
+    if (!["GET", "HEAD"].includes(method) && /^\/(task-submissions|reward-redemptions|child-schedule|child-achievements)(\/|$)/.test(path)) {
         try {
             return await env.DB.transaction(async () => {
                 const result = await run();
@@ -165,10 +165,17 @@ ORDER BY ca.unlocked_at DESC`).bind(a.id).all()).results);
         const a = requireRole(actor, ["child"]);
         await ensureAchievementSchema(env);
         const input = await body(request);
-        const row = await env.DB.prepare("SELECT achievement_id FROM child_achievements WHERE child_id=? AND achievement_id=?")
+        const row = await env.DB.prepare("SELECT achievement_id, hidden_from_child_at FROM child_achievements WHERE child_id=? AND achievement_id=?")
             .bind(a.id, achievementVisibility[1])
             .first();
         if (!row) return fail("NOT_FOUND", "成就称号不存在", 404);
+        if (!input.hidden && row.hidden_from_child_at !== null) {
+            const displayed = await env.DB.prepare("SELECT COUNT(*) count FROM child_achievements WHERE child_id=? AND hidden_from_child_at IS NULL")
+                .bind(a.id)
+                .first();
+            if (Number(displayed?.count || 0) >= 3)
+                return fail("ACHIEVEMENT_DISPLAY_LIMIT", "最多展示 3 个成就，请先隐藏一个", 409);
+        }
         await env.DB.prepare("UPDATE child_achievements SET hidden_from_child_at=? WHERE child_id=? AND achievement_id=?")
             .bind(input.hidden ? nowIso() : null, a.id, achievementVisibility[1])
             .run();

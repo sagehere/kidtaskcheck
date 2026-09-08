@@ -586,6 +586,17 @@ async function ensureAchievementSchemaNow(env) {
         await env.DB.prepare("ALTER TABLE achievements ADD COLUMN unlock_reward_id TEXT REFERENCES rewards(id)").run();
     }
     await ensureColumn(env, "child_achievements", "hidden_from_child_at", "hidden_from_child_at TEXT");
+    const visible = (await env.DB.prepare("SELECT child_id, achievement_id FROM child_achievements WHERE hidden_from_child_at IS NULL ORDER BY child_id, unlocked_at DESC, achievement_id DESC").all()).results;
+    const displayed = new Map();
+    for (const row of visible) {
+        const count = displayed.get(row.child_id) || 0;
+        if (count >= 3) {
+            await env.DB.prepare("UPDATE child_achievements SET hidden_from_child_at=? WHERE child_id=? AND achievement_id=? AND hidden_from_child_at IS NULL")
+                .bind(nowIso(), row.child_id, row.achievement_id)
+                .run();
+        }
+        else displayed.set(row.child_id, count + 1);
+    }
 }
 export async function ensureChildPinsSchema(env) {
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS child_pins (
@@ -2289,9 +2300,14 @@ WHERE s.child_id=? AND s.status='approved'`).bind(childId).all()).results;
                 const already = await env.DB.prepare("SELECT 1 FROM child_achievements WHERE child_id=? AND achievement_id=?")
                     .bind(childId, achievement.id)
                     .first();
-                await env.DB.prepare("INSERT OR IGNORE INTO child_achievements (child_id, achievement_id, unlocked_at) VALUES (?, ?, ?)")
-                    .bind(childId, achievement.id, now)
-                    .run();
+                if (!already) {
+                    const displayed = await env.DB.prepare("SELECT COUNT(*) count FROM child_achievements WHERE child_id=? AND hidden_from_child_at IS NULL")
+                        .bind(childId)
+                        .first();
+                    await env.DB.prepare("INSERT INTO child_achievements (child_id, achievement_id, unlocked_at, hidden_from_child_at) VALUES (?, ?, ?, ?)")
+                        .bind(childId, achievement.id, now, Number(displayed?.count || 0) >= 3 ? now : null)
+                        .run();
+                }
                 if (!already && achievement.unlock_reward_id) {
                     notifications.push({
                         recipientType: "child",

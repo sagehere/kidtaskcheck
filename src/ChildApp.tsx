@@ -672,7 +672,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       {scheduleError && <div className="error" role="alert">{scheduleError}<button type="button" className="secondary" onClick={() => void loadSchedule()}>重试日程</button></div>}
       {error && <div className="actions" style={{ justifyContent: "center", marginBottom: "0.5rem" }}><button className="secondary" onClick={() => void load()}>重试</button></div>}
       <section className="panel">
-        <div className="panel-title"><Award /><h2>成就墙</h2></div>
+        <div className="panel-title"><Award /><h2>成就墙</h2><small>已展示 {dash.achievements.length}/3</small></div>
         <div className="cards scroll-list">
           {dash.achievements.length ? dash.achievements.map((item: any) => (
             <article className="achievement achievement-title-only" key={item.id}>
@@ -860,7 +860,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
                       <small>{item.description || "已隐藏"}</small>
                     </div>
                   </div>
-                  <button className="secondary card-action" disabled={busy === `achievement:${item.id}`} onClick={() => void setAchievementHidden(item, false)}><Eye size={16} />展示</button>
+                  <button className="secondary card-action" title={dash.achievements.length >= 3 ? "最多展示 3 个成就，请先隐藏一个" : undefined} disabled={busy === `achievement:${item.id}` || dash.achievements.length >= 3} onClick={() => void setAchievementHidden(item, false)}><Eye size={16} />展示</button>
                 </article>
               )) : <Empty text="仓库暂无隐藏成就" />}
             </div>

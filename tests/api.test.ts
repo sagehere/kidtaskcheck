@@ -5,7 +5,7 @@ import { handleAdminRoutes } from "../server/api/routes/admin.js";
 import { handleChildRoutes } from "../server/api/routes/child.js";
 import { handleParentRoutes } from "../server/api/routes/parent.js";
 import { handleSharedRoutes } from "../server/api/routes/shared.js";
-import { ensureAdmin, actorFromRequest, sessionCookie, validateHttpsUrl, isPrivateUrl, id, hashPassword } from "../server/api/utils.js";
+import { ensureAdmin, actorFromRequest, sessionCookie, validateHttpsUrl, isPrivateUrl, id, hashPassword, recalcAchievements } from "../server/api/utils.js";
 import { truncateAiOutput, stripAiThinking, aiReportConfigHash, processAiGenerationQueue, runScheduledAiRefresh, processCartoonReportJobs, processPrintChecklistImageJobs, processScheduleImageJobs } from "../server/api/ai/index.js";
 import { api } from "../src/api/client";
 import { reportWindowRange } from "../src/lib/domain";
@@ -324,6 +324,63 @@ describe("Parent delegate accounts", () => {
     const dashShown = await safe(handleChildRoutes, "/dashboard/child", "GET", makeRequest("GET", "/dashboard/child"), env, childActor, { waitUntil: () => {} });
     const shownPayload = await dashShown!.json();
     expect(shownPayload.data.achievements.map((item: any) => item.id)).toContain(achievementId);
+  });
+
+  it("limits the achievement wall to three selections and keeps the newest history", async () => {
+    const childActor = { type: "child", role: "child", id: cid, parent_id: pid, parentId: pid, displayName: "Child A" };
+    const achievements = ["a", "b", "c", "d"].map((suffix, index) => ({ id: `wall-${suffix}`, unlockedAt: `2026-01-0${index + 1}T00:00:00.000Z` }));
+    for (const achievement of achievements) {
+      env.DB.prepare("INSERT INTO achievements (id, parent_id, title, metric, threshold, icon_type, icon_value) VALUES (?, ?, ?, 'tasks_completed', 1, 'emoji', '🏅')")
+        .bind(achievement.id, pid, achievement.id)
+        .run();
+      env.DB.prepare("INSERT INTO child_achievements (child_id, achievement_id, unlocked_at) VALUES (?, ?, ?)")
+        .bind(cid, achievement.id, achievement.unlockedAt)
+        .run();
+    }
+    const dashboard = await safe(handleChildRoutes, "/dashboard/child", "GET", makeRequest("GET", "/dashboard/child"), env, childActor, { waitUntil: () => {} });
+    expect((await dashboard!.json()).data.achievements.map((item: any) => item.id)).toEqual(["wall-d", "wall-c", "wall-b"]);
+    const hidden = env.DB.prepare("SELECT achievement_id FROM child_achievements WHERE child_id=? AND hidden_from_child_at IS NOT NULL").bind(cid).all().results as any[];
+    expect(hidden.map((item) => item.achievement_id)).toEqual(["wall-a"]);
+
+    const denied = await safe(handleChildRoutes, "/child-achievements/wall-a/visibility", "PATCH", makeRequest("PATCH", "/child-achievements/wall-a/visibility", { hidden: false }), env, childActor);
+    expect(denied!.status).toBe(409);
+    expect((await denied!.json()).error.code).toBe("ACHIEVEMENT_DISPLAY_LIMIT");
+    const otherChild = { ...childActor, id: "other-child" };
+    const forbidden = await safe(handleChildRoutes, "/child-achievements/wall-a/visibility", "PATCH", makeRequest("PATCH", "/child-achievements/wall-a/visibility", { hidden: true }), env, otherChild);
+    expect(forbidden!.status).toBe(404);
+
+    const hide = await safe(handleChildRoutes, "/child-achievements/wall-d/visibility", "PATCH", makeRequest("PATCH", "/child-achievements/wall-d/visibility", { hidden: true }), env, childActor);
+    expect(hide!.status).toBe(200);
+    const show = await safe(handleChildRoutes, "/child-achievements/wall-a/visibility", "PATCH", makeRequest("PATCH", "/child-achievements/wall-a/visibility", { hidden: false }), env, childActor);
+    expect(show!.status).toBe(200);
+    const repeated = await safe(handleChildRoutes, "/child-achievements/wall-a/visibility", "PATCH", makeRequest("PATCH", "/child-achievements/wall-a/visibility", { hidden: false }), env, childActor);
+    expect(repeated!.status).toBe(200);
+  });
+
+  it("automatically hides newly unlocked achievements when the wall is full", async () => {
+    for (const suffix of ["a", "b", "c", "d"]) {
+      env.DB.prepare("INSERT INTO achievements (id, parent_id, title, metric, threshold, icon_type, icon_value) VALUES (?, ?, ?, 'tasks_completed', 0, 'emoji', '🏅')")
+        .bind(`auto-${suffix}`, pid, suffix)
+        .run();
+    }
+    await recalcAchievements(env, pid, cid, "2026-01-01T00:00:00.000Z");
+    expect(Number((env.DB.prepare("SELECT COUNT(*) count FROM child_achievements WHERE child_id=? AND hidden_from_child_at IS NULL").bind(cid).first() as any).count)).toBe(3);
+    expect(Number((env.DB.prepare("SELECT COUNT(*) count FROM child_achievements WHERE child_id=? AND hidden_from_child_at IS NOT NULL").bind(cid).first() as any).count)).toBe(1);
+  });
+
+  it("allows only one concurrent claim of the final display slot", async () => {
+    const childActor = { type: "child", role: "child", id: cid, parent_id: pid, parentId: pid, displayName: "Child A" };
+    for (const suffix of ["a", "b", "c", "d"]) {
+      env.DB.prepare("INSERT INTO achievements (id, parent_id, title, metric, threshold, icon_type, icon_value) VALUES (?, ?, ?, 'tasks_completed', 1, 'emoji', '🏅')")
+        .bind(`concurrent-${suffix}`, pid, suffix)
+        .run();
+      env.DB.prepare("INSERT INTO child_achievements (child_id, achievement_id, unlocked_at, hidden_from_child_at) VALUES (?, ?, ?, ?)")
+        .bind(cid, `concurrent-${suffix}`, "2026-01-01T00:00:00.000Z", suffix < "c" ? null : "2026-01-02T00:00:00.000Z")
+        .run();
+    }
+    const responses = await Promise.all(["c", "d"].map((suffix) => safe(handleChildRoutes, `/child-achievements/concurrent-${suffix}/visibility`, "PATCH", makeRequest("PATCH", `/child-achievements/concurrent-${suffix}/visibility`, { hidden: false }), env, childActor)));
+    expect(responses.map((response) => response!.status).sort()).toEqual([200, 409]);
+    expect(Number((env.DB.prepare("SELECT COUNT(*) count FROM child_achievements WHERE child_id=? AND hidden_from_child_at IS NULL").bind(cid).first() as any).count)).toBe(3);
   });
 
   it("imports explicit active state and reports missing child assignments", async () => {

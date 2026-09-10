@@ -969,8 +969,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             const taskIds = [...new Set(Array.isArray(input.taskIds) ? input.taskIds.filter(Boolean) : [])];
             const error = validateInput(title, INPUT_RULES.title, "标题") || validateInput(input.description || "", INPUT_RULES.description, "说明") || validateEnum(input.iconType || "emoji", ["emoji"], "图标类型");
             if (error) return fail("BAD_REQUEST", error, 400);
-            const settlementMode = input.settlementMode === "window" || input.settlement_mode === "window" ? "window" : "round";
-            if (taskIds.length < (settlementMode === "window" ? 1 : 2)) return fail("BAD_REQUEST", settlementMode === "window" ? "时间窗任务集至少需要一个子任务" : "任务集至少需要两个子任务", 400);
+            if (taskIds.length < 1) return fail("BAD_REQUEST", "任务集至少需要一个子任务", 400);
             const placeholders = taskIds.map(() => "?").join(",");
             const tasks = (await env.DB.prepare(`SELECT * FROM tasks WHERE parent_id=? AND id IN (${placeholders}) AND deleted_at IS NULL AND is_active=1 AND point_type='earn'`).bind(a.id, ...taskIds).all()).results;
             if (tasks.length !== taskIds.length) return fail("BAD_REQUEST", "子任务必须属于当前家庭、启用且为赚取积分任务", 400);
@@ -999,8 +998,6 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         const current = await env.DB.prepare("SELECT * FROM task_sets WHERE id=? AND parent_id=? AND deleted_at IS NULL").bind(taskSetPatch[1], a.id).first();
         if (!current) return fail("NOT_FOUND", "任务集不存在", 404);
         if (method === "DELETE") {
-            if (await taskSetWindowLocked(env, current.id)) return fail("TASK_SET_IN_PROGRESS", "时间窗任务集已开始，终态处理完成前不能解散", 409);
-            if (await taskSetHasOpenProgress(env, current.id)) return fail("TASK_SET_IN_PROGRESS", "任务集有待审核或未结算进度，暂不能解散", 409);
             await env.DB.transaction(async () => {
                 await env.DB.prepare("UPDATE task_sets SET deleted_at=?, is_active=0, updated_at=? WHERE id=?").bind(nowIso(), nowIso(), current.id).run();
                 await env.DB.prepare("DELETE FROM task_set_members WHERE task_set_id=?").bind(current.id).run();
@@ -1011,7 +1008,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         const title = String(input.title || "").trim();
         const error = validateInput(title, INPUT_RULES.title, "标题") || validateInput(input.description || "", INPUT_RULES.description, "说明") || validateEnum(input.iconType || "emoji", ["emoji"], "图标类型");
         if (error) return fail("BAD_REQUEST", error, 400);
-        const currentWindowType = ["weekly", "monthly"].includes(current.window_type) ? current.window_type : "custom";
+        const currentWindowType = ["daily", "weekly", "monthly"].includes(current.window_type) ? current.window_type : "daily";
         const currentRecurring = current.settlement_mode === "window" && currentWindowType !== "custom";
         if (currentRecurring && Number(current.is_active) !== 0 && input.isActive === false) {
             const stoppedAt = nowIso();
@@ -1023,15 +1020,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         const previousIds = (await env.DB.prepare("SELECT task_id FROM task_set_members WHERE task_set_id=? ORDER BY sort_order").bind(current.id).all()).results.map((row) => row.task_id);
         const taskIds = input.taskIds === undefined ? previousIds : [...new Set(Array.isArray(input.taskIds) ? input.taskIds.filter(Boolean) : [])];
         const desiredActive = input.isActive === undefined ? Number(current.is_active) : input.isActive === false ? 0 : 1;
-        const settlementMode = input.settlementMode === "window" || input.settlement_mode === "window" ? "window" : "round";
-        if (taskIds.length < (settlementMode === "window" ? 1 : 2)) return fail("BAD_REQUEST", settlementMode === "window" ? "时间窗任务集至少需要一个子任务" : "任务集至少需要两个子任务", 400);
+        const settlementMode = "window";
+        if (taskIds.length < 1) return fail("BAD_REQUEST", "任务集至少需要一个子任务", 400);
         const placeholders = taskIds.map(() => "?").join(",");
         const tasks = (await env.DB.prepare(`SELECT * FROM tasks WHERE parent_id=? AND id IN (${placeholders}) AND deleted_at IS NULL AND is_active=1 AND point_type='earn'`).bind(a.id, ...taskIds).all()).results;
         if (tasks.length !== taskIds.length) return fail("BAD_REQUEST", "子任务必须属于当前家庭、启用且为赚取积分任务", 400);
         const window = taskSetWindowInput(input, tasks, localDateKey(undefined, await timezoneOffsetMinutes(env)));
         if (window.error) return fail("BAD_REQUEST", window.error, 400);
         const structureChanged = taskIds.length !== previousIds.length || taskIds.some((taskId, index) => taskId !== previousIds[index]) || settlementMode !== (current.settlement_mode || "round") || window.windowType !== currentWindowType || JSON.stringify(window.windowWeekdays) !== JSON.stringify(normalizeWeekdays(current.window_weekdays)) || window.windowStart !== (current.window_start || null) || window.windowEnd !== (current.window_end || null) || desiredActive !== Number(current.is_active);
-        if (structureChanged && (await taskSetWindowLocked(env, current.id) || await taskSetHasOpenProgress(env, current.id))) return fail("TASK_SET_IN_PROGRESS", "任务集有进行中进度，只能修改标题、说明和图标", 409);
         const occupied = await env.DB.prepare(`SELECT task_id FROM task_set_members WHERE task_id IN (${placeholders}) AND task_set_id<>?`).bind(...taskIds, current.id).all();
         if (occupied.results.length) return fail("CONFLICT", "子任务已属于其他任务集", 409);
         if (!(await taskSetEligibleChildIds(env, a.id, taskIds)).length) return fail("BAD_REQUEST", "至少要有一名儿童同时拥有全部子任务", 400);

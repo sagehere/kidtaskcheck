@@ -721,7 +721,7 @@ function taskSetMode(taskSet) {
     return taskSet?.settlement_mode === "window" ? "window" : "round";
 }
 function taskSetWindowType(taskSet) {
-    return ["weekly", "monthly"].includes(taskSet?.window_type) ? taskSet.window_type : "custom";
+    return ["daily", "weekly", "monthly"].includes(taskSet?.window_type) ? taskSet.window_type : "custom";
 }
 function parseDateKey(value) {
     const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -749,6 +749,10 @@ function dateAtTimezoneDay(parts, timezoneOffsetMinutes) {
 function recurringCycleBounds(type, at, timezoneOffsetMinutes) {
     const current = parseDateKey(localDateKey(at, timezoneOffsetMinutes));
     if (!current) return null;
+    if (type === "daily") {
+        const start = dateKey(current);
+        return { key: periodKey("daily", at, timezoneOffsetMinutes), startAt: localMidnight(start, timezoneOffsetMinutes), endAt: localMidnight(addDateKey(start, 1), timezoneOffsetMinutes) };
+    }
     if (type === "monthly") {
         const start = dateKey({ year: current.year, month: current.month, day: 1 });
         const end = current.month === 12 ? dateKey({ year: current.year + 1, month: 1, day: 1 }) : dateKey({ year: current.year, month: current.month + 1, day: 1 });
@@ -837,10 +841,10 @@ function recurringTaskSetRequirements(taskSet, members, cycle, timezoneOffsetMin
         const at = dateAtTimezoneDay(parseDateKey(key), timezoneOffsetMinutes);
         const weekday = weekdayInTimezone(at, timezoneOffsetMinutes);
         for (const member of members) {
-            if (member.period === "once" || !normalizeWeekdays(member.enabled_weekdays).includes(weekday) || !normalizeWeekdays(taskSet.window_weekdays).includes(weekday)) continue;
+            if (member.period === "once" || !normalizeWeekdays(member.enabled_weekdays).includes(weekday)) continue;
             const periodKeyValue = periodKey(member.period, at, timezoneOffsetMinutes);
             const first = memberFirstEligibleDate(member, taskSet, periodKeyValue, timezoneOffsetMinutes);
-            if (first !== key || new Date(localMidnight(taskPeriodStartKey(member.period, periodKeyValue), timezoneOffsetMinutes)) < toDate(taskSet.recurrence_started_at)) continue;
+            if (first !== key) continue;
             requirements.set(`${member.task_id}:${periodKeyValue}`, { key: `${member.task_id}:${periodKeyValue}`, taskId: member.task_id, periodKey: periodKeyValue, requiredCount: Number(member.is_required) ? Math.max(1, Number(member.required_count || 1)) : 1 });
         }
     }
@@ -2415,18 +2419,14 @@ export function importedActive(item) {
     return Number(item.is_active ?? item.isActive ?? 0) === 1 ? 1 : 0;
 }
 export function taskSetWindowInput(input, tasks, today) {
-    const settlementMode = input.settlementMode === "window" || input.settlement_mode === "window" ? "window" : "round";
-    if (settlementMode === "round") return { settlementMode, windowType: "custom", windowStart: null, windowEnd: null, windowWeekdays: [] };
-    const windowType = ["weekly", "monthly"].includes(input.windowType ?? input.window_type) ? input.windowType ?? input.window_type : "custom";
+    const settlementMode = "window";
+    const windowType = ["daily", "weekly", "monthly"].includes(input.windowType ?? input.window_type) ? input.windowType ?? input.window_type : "daily";
     const windowStart = String(input.windowStart ?? input.window_start ?? "");
     const windowEnd = String(input.windowEnd ?? input.window_end ?? "");
-    const rawWeekdays = Array.isArray(input.windowWeekdays ?? input.window_weekdays) ? input.windowWeekdays ?? input.window_weekdays : [];
-    const windowWeekdays = [...new Set(rawWeekdays.map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6))];
-    if (!windowWeekdays.length) return { error: "请至少选择一个星期" };
-    if (tasks.some((task) => !normalizeWeekdays(task.enabled_weekdays).some((day) => windowWeekdays.includes(day)))) return { error: "每个子任务都需至少有一个与时间窗重叠的可做星期" };
+    const windowWeekdays = [0, 1, 2, 3, 4, 5, 6];
     if (windowType !== "custom") {
-        const allowed = windowType === "weekly" ? ["daily", "weekly"] : ["daily", "weekly", "monthly"];
-        if (tasks.some((task) => !allowed.includes(task.period))) return { error: windowType === "weekly" ? "每周任务集仅可包含每日或每周任务" : "每月任务集仅可包含每日、每周或每月任务" };
+        const allowed = windowType === "daily" ? ["daily"] : windowType === "weekly" ? ["daily", "weekly"] : ["daily", "weekly", "monthly"];
+        if (tasks.some((task) => !allowed.includes(task.period))) return { error: `${windowType === "daily" ? "每日" : windowType === "weekly" ? "每周" : "每月"}任务集不能包含该周期的任务` };
         return { settlementMode, windowType, windowStart: null, windowEnd: null, windowWeekdays };
     }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(windowStart) || !/^\d{4}-\d{2}-\d{2}$/.test(windowEnd) || windowStart > windowEnd) return { error: "时间窗日期范围无效" };

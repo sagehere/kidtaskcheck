@@ -1,6 +1,11 @@
 # 2026-09-09
 
 - 类型：功能优化
+- 任务：简化任务集为每日、每周、每月目标，并在儿童端展示任务集进度条。
+- 修改文件：`server/api/{utils.js,routes/parent.js}`、`src/{ParentApp,ChildApp}.tsx`、`src/styles.css`、任务集迁移与功能索引。
+- 行为：家长不再配置逐轮、指定日期或额外参与星期；任务集按子任务规则累计并在达标后统一结算，儿童端区分已完成与待审核进度。
+
+- 类型：功能优化
 - 任务：儿童成就墙最多展示 3 个称号，支持从仓库自主替换。
 - 修改文件：`src/ChildApp.tsx`、`server/api/{utils.js,routes/child.js}`、`tests/api.test.ts`、功能索引。
 - 行为：新成就在有空位时自动展示，满额时进入仓库；历史超额保留最新三个；展示请求在事务内校验名额并返回 `ACHIEVEMENT_DISPLAY_LIMIT`。

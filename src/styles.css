@@ -1780,6 +1780,12 @@ button:disabled {
   background: linear-gradient(90deg, #efb545, #157f6f);
 }
 
+.task-set-progress { display: grid; gap: 7px; margin: 10px 0; }
+.task-set-progress > div:first-child { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; color: #5f6770; }
+.task-set-progress-track { display: flex; height: 10px; overflow: hidden; border-radius: 999px; background: #e3ded4; }
+.task-set-progress-track span { background: linear-gradient(90deg, #efb545, #157f6f); }
+.task-set-progress-track i { background: #b9d9d2; }
+
 .child-tile strong {
   font-size: 32px;
 }

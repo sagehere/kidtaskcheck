@@ -1,10 +1,11 @@
+import { AiProviderError } from "../ai/providers.js";
 import { submissionDeadlineText } from "../../../src/lib/domain.js";
 import { pendingTaskSetDecisions } from "../utils.js";
 import { normalizeTaskConfig, normalizeFeedbackConfig, normalizeRewardConfig, taskSetWindowInput } from "../utils.js";
 import { redemptionChargedPoints, reverseRequiredPenalty } from "../utils.js";
 import { DEFAULT_TIMEZONE_OFFSET_MINUTES, localDateKey, normalizeWeekdays, normalizeTaskSubmissionDeadline, isWeekdayAllowed, prerequisitePeriodKey, signedPoints, nextPeriodReset, reportWindowRange, periodKey } from "../../../src/lib/domain.js";
 import { ok, fail, body, id, nowIso, requireRole, validateInput, INPUT_RULES, validateEnum, weekdayJson, replaceAssignees, validateChildIds, validateTaskIds, validateCategoryOwnership, usernameExists, hashPassword, verifyPassword, timezoneOffsetMinutes, timezoneLabel, settingNumber, localTimeText, escapeHtml, childUsageForPeriod, childUsageCountsForPeriods, childLatestTaskStatuses, rewardLockedByAchievement, unmetRewardPrerequisites, balance, balancesForChildren, recalcAchievements, notify, rewardPrerequisites, replaceRewardPrerequisites, replaceRewardAchievementRequirement, deleteAchievementWithExclusiveReward, listWithAssignees, normalizeAchievementInput, validateHttpsUrl, ensureRewardOnceSchema, ensureParentDelegatesSchema, actorAudit, ensureCriticismRemedySchema, settleExpiredCriticismFreezes, ensureRequiredTaskSchema, ensureChildScheduleSchema, schedulePlanHtmlToText, normalizeCompletionStandards, ensureTaskSetSchema, listTaskSets, resolveTaskSetSettlement, taskSetEligibleChildIds, taskSetHasOpenProgress, taskSetWindowLocked, settleTaskSetIfReady, settleTaskSetWindows, REPORT_CONTENT_SECTION_KEYS, getParentReportContentSettings, saveParentReportContentSettings } from "../utils.js";
-import { generateParentAiGreeting, getParentAiServiceConfig, generateReportCommentary, previousCompletedReportRange, collectReportComparison, aiConfigHash, aiReportConfigHash, ensureAiReportCommentaries, AI_FETCH_TIMEOUT_MS, listModels, enqueueCartoonReportJob, loadCartoonReportJob, publicCartoonJob, processCartoonReportJobs, enqueuePrintChecklistImageJob, loadPrintChecklistImageJob, publicPrintChecklistJob, processPrintChecklistImageJobs, enqueueScheduleImageJob, loadScheduleImageJob, publicScheduleImageJob, processScheduleImageJobs } from "../ai/index.js";
+import { generateParentAiGreeting, getParentAiServiceConfig, generateReportCommentary, previousCompletedReportRange, collectReportComparison, aiConfigHash, aiReportConfigHash, ensureAiReportCommentaries, listModels, enqueueCartoonReportJob, loadCartoonReportJob, publicCartoonJob, processCartoonReportJobs, enqueuePrintChecklistImageJob, loadPrintChecklistImageJob, publicPrintChecklistJob, processPrintChecklistImageJobs, enqueueScheduleImageJob, loadScheduleImageJob, publicScheduleImageJob, processScheduleImageJobs } from "../ai/index.js";
 
 const PRINT_A4_STYLE = '@page{size:A4;margin:12mm}*{box-sizing:border-box}body{font-family:"Microsoft YaHei",Arial,sans-serif;margin:32px;color:#1f2933;line-height:1.5}button{margin-bottom:16px}h1{margin:0 0 8px}h2{margin-top:24px;border-bottom:2px solid #111;padding-bottom:6px}table{width:100%;border-collapse:collapse;margin-top:12px;page-break-inside:auto}th,td{border:1px solid #999;padding:7px;text-align:left;vertical-align:top}th{background:#f0f0f0}tr{break-inside:avoid}.print-card-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px}.print-task-card{border:1px solid #a7b0c0;border-radius:6px;padding:8px;background:#f8fafc;break-inside:avoid;page-break-inside:avoid}.print-task-card strong{display:block}.print-task-card small{display:block;color:#64748b}.print-plan{border:1px solid #cbd5e1;border-radius:6px;padding:8px;min-height:36px;background:#fff}.print-plan :first-child{margin-top:0}.print-plan :last-child{margin-bottom:0}.schedule-print-slot{break-inside:avoid;page-break-inside:avoid;margin-top:14px}.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:18px 0}.summary div{border:1px solid #999;padding:10px}.summary strong{display:block;font-size:24px}.attention{background:#fff7ed;border-left:4px solid #f97316;padding:12px 16px;margin:18px 0}.ai-commentary{background:#f0f4ff;border-left:4px solid #6366f1;padding:16px 20px;margin:18px 0;border-radius:4px}.ai-commentary h2{margin:0 0 8px;border:none;padding:0}.ai-commentary p{margin:4px 0;line-height:1.8;white-space:pre-line}.ai-commentary .note{font-size:12px;color:#888;margin-top:8px}@media print{button{display:none}body{margin:0}.summary{grid-template-columns:repeat(3,1fr)}table,.print-task-card,.schedule-print-slot{break-inside:avoid;page-break-inside:avoid}}';
 
@@ -53,7 +54,12 @@ export async function handleParentRoutes(path, method, request, env, actor, url,
             throw error;
         }
     }
-    return run();
+    try {
+        return await run();
+    } catch (error) {
+        if (error instanceof AiProviderError) return fail(error.code, error.message, error.code === "AI_TIMEOUT" ? 504 : 502);
+        throw error;
+    }
 }
 async function handleParentRoutesInner(path, method, request, env, actor, url, ctx) {
     if (path === "/parent/report-settings" && method === "GET") {
@@ -250,40 +256,7 @@ ON CONFLICT(parent_id) DO UPDATE SET base_url=excluded.base_url, api_key=exclude
         if (urlErr)
             return fail("BAD_REQUEST", urlErr);
         const apiKey = input.apiKey !== undefined && String(input.apiKey).trim() ? String(input.apiKey).trim() : current.apiKey;
-        const headers = { "content-type": "application/json" };
-        if (apiKey)
-            headers["authorization"] = `Bearer ${apiKey}`;
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), AI_FETCH_TIMEOUT_MS);
-        try {
-            const resp = await fetch(`${baseUrl}/models`, { headers, signal: controller.signal, redirect: "manual" });
-            clearTimeout(timeoutId);
-            if (resp.status === 0 || resp.type === "opaqueredirect")
-                return fail("AI_SERVICE_ERROR", "AI service redirects are not allowed", 502);
-            if (!resp.ok)
-                return fail("AI_SERVICE_ERROR", `获取模型列表失败：${resp.status}`, 502);
-            const body = await resp.json().catch(() => ({}));
-            let raw = [];
-            if (Array.isArray(body.data)) {
-                raw = body.data;
-            } else if (Array.isArray(body.models)) {
-                raw = body.models;
-            } else if (Array.isArray(body)) {
-                raw = body;
-            }
-            const models = raw
-                .map((item) => (typeof item === "string" ? item : item?.id || item?.name || item?.model))
-                .filter((value) => typeof value === "string" && value.trim())
-                .map((value) => value.trim());
-            return ok({ models });
-        }
-        catch (error) {
-            clearTimeout(timeoutId);
-            const name = error?.name || "";
-            if (name === "AbortError")
-                return fail("AI_SERVICE_ERROR", "AI 服务请求超时", 502);
-            return fail("AI_SERVICE_ERROR", "无法连接 AI 服务", 502);
-        }
+        return ok({ models: await listModels(baseUrl, apiKey) });
     }
     if (path === "/parent/ai-service/test" && method === "POST") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);
@@ -291,22 +264,11 @@ ON CONFLICT(parent_id) DO UPDATE SET base_url=excluded.base_url, api_key=exclude
         const current = await getParentAiServiceConfig(env, a.id);
         const baseUrl = String(input.baseUrl || current.baseUrl || "").replace(/\/+$/, "");
         const apiKey = input.apiKey !== undefined && String(input.apiKey).trim() ? String(input.apiKey).trim() : current.apiKey;
-        const model = String(input.model || current.model || "");
-        if (!baseUrl) return ok({ ok: false, error: "请先设置 Base URL" });
+        if (!baseUrl) return fail("BAD_REQUEST", "请先设置 Base URL");
         const urlErr = validateHttpsUrl(baseUrl, "AI Base URL");
-        if (urlErr) return ok({ ok: false, error: urlErr });
-        try {
-            const models = await listModels(baseUrl, apiKey);
-            if (models.length > 0) return ok({ ok: true, models });
-            if (!model) return ok({ ok: false, error: "Base URL 连接成功但未返回模型列表，请确认 URL 是否正确" });
-            return ok({ ok: true, models: [], note: "连接成功，但未获取到模型列表" });
-        }
-        catch (error) {
-            const msg = error?.message || String(error || "");
-            if (msg.includes("timed out") || msg.includes("abort") || msg.includes("AbortError"))
-                return ok({ ok: false, error: "连接超时，请检查 Base URL 是否正确" });
-            return ok({ ok: false, error: "无法连接，请检查 Base URL 和 API Key" });
-        }
+        if (urlErr) return fail("BAD_REQUEST", urlErr);
+        const models = await listModels(baseUrl, apiKey);
+        return ok({ ok: true, models });
     }
     if (path === "/parent/ai-service/preview" && method === "POST") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);
@@ -327,12 +289,13 @@ ON CONFLICT(parent_id) DO UPDATE SET base_url=excluded.base_url, api_key=exclude
         const offset = await timezoneOffsetMinutes(env);
         let text = "";
         if (type === "greeting") {
-            text = await generateParentAiGreeting(env, child, offset, true, { cache: false });
+            text = await generateParentAiGreeting(env, child, offset, true, { cache: false, ai: { throwOnError: true } });
         } else {
             const period = type === "monthlyReport" ? "monthly" : "weekly";
             const range = previousCompletedReportRange(period, nowIso(), offset);
-            text = await generateReportCommentary(env, child, period, range.label, offset, true, { cache: false, range });
+            text = await generateReportCommentary(env, child, period, range.label, offset, true, { cache: false, range, ai: { throwOnError: true } });
         }
+        if (!text) return fail("AI_EMPTY_RESPONSE", "AI response did not include text", 502);
         return ok({ text });
     }
     if (path === "/parent/ai-service/preview/cache" && method === "POST") {

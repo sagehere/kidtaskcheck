@@ -81,6 +81,7 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
   const [draftAiConfig, setDraftAiConfig] = useState<ParentAiServiceConfig>({ ...EMPTY_AI_DRAFT });
   const [draftAiApiKey, setDraftAiApiKey] = useState("");
   const [draftImageApiKey, setDraftImageApiKey] = useState("");
+  const aiModelRequestRef = useRef(0);
   const [aiModels, setAiModels] = useState<string[]>([]);
   const [aiFetching, setAiFetching] = useState(false);
   const [aiTesting, setAiTesting] = useState(false);
@@ -110,6 +111,7 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
   const scheduleImageAbortRef = useRef<AbortController | null>(null);
 
   function syncAiDraft(nextConfig: ParentAiServiceStoredConfig) {
+    resetAiModels();
     setDraftAiConfig({
       baseUrl: nextConfig.baseUrl,
       model: nextConfig.model,
@@ -136,8 +138,40 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
 
   function storeSavedAiConfig(nextConfig: ParentAiServiceStoredConfig) {
     setSavedAiConfig(nextConfig);
-    if (nextConfig.model) {
-      setAiModels((current) => (current.includes(nextConfig.model) ? current : [nextConfig.model, ...current]));
+  }
+
+  function resetAiModels() {
+    aiModelRequestRef.current++;
+    setAiModels([]);
+    setAiTestResult(null);
+    setAiFetching(false);
+    setAiTesting(false);
+  }
+
+  async function loadAiModels(test = false) {
+    const requestId = ++aiModelRequestRef.current;
+    setAiFetching(!test);
+    setAiTesting(test);
+    setAiTestResult(null);
+    setError("");
+    try {
+      const requestBody: { baseUrl: string; apiKey?: string } = { baseUrl: draftAiConfig.baseUrl };
+      if (draftAiApiKey.trim()) requestBody.apiKey = draftAiApiKey.trim();
+      const result = await api<{ ok?: boolean; models: string[] }>(test ? "/parent/ai-service/test" : "/parent/ai-service/models", {
+        method: "POST", body: JSON.stringify(requestBody)
+      });
+      if (requestId !== aiModelRequestRef.current) return;
+      setAiModels([...new Set(result.models)]);
+      setAiTestResult({ ok: true, models: result.models });
+    } catch (err) {
+      if (requestId !== aiModelRequestRef.current) return;
+      setAiModels([]);
+      setAiTestResult({ ok: false, error: err instanceof Error ? err.message : "拉取失败" });
+    } finally {
+      if (requestId === aiModelRequestRef.current) {
+        setAiFetching(false);
+        setAiTesting(false);
+      }
     }
   }
 
@@ -146,11 +180,13 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
   }
 
   function updateAiDraft(next: Partial<ParentAiServiceConfig>) {
+    if (next.baseUrl !== undefined) resetAiModels();
     markAiDraftDirty();
     setDraftAiConfig((current) => ({ ...current, ...next }));
   }
 
   function updateAiApiKey(value: string) {
+    resetAiModels();
     markAiDraftDirty();
     setDraftAiApiKey(value);
   }
@@ -165,6 +201,7 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
       setError("请先选择一个已启用 AI 的孩子");
       return;
     }
+    setAiPreviewResult(null);
     setAiPreviewing(type);
     setError("");
     try {
@@ -172,7 +209,8 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
         method: "POST",
         body: JSON.stringify({ childId, type })
       });
-      setAiPreviewResult({ title, text: result.text || "本次没有返回内容", type, childId });
+      if (!result.text) throw new Error("AI 未返回有效内容");
+      setAiPreviewResult({ title, text: result.text, type, childId });
     } catch (err) {
       setError(err instanceof Error ? err.message : "AI 预览失败");
     } finally {
@@ -708,7 +746,6 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
 
   const aiDraftApiKeyValue = draftAiApiKey.trim();
   const imageDraftApiKeyValue = draftImageApiKey.trim();
-  const aiFetchApiKey = aiDraftApiKeyValue;
   const aiTestChildren = children.filter((child) => child.ai_enabled === 1 && child.status === "active");
   const aiTestChildId = selectedAiTestChildId || aiTestChildren[0]?.id || "";
 
@@ -939,6 +976,7 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
             }}>
               <div className="setting-section">
                 <h3>寄语与评语生成</h3>
+                <p className="muted">生成使用已保存配置，请先保存更改。</p>
                 <Field label="Base URL">
                   <input value={draftAiConfig.baseUrl} onChange={(e) => updateAiDraft({ baseUrl: e.target.value })} placeholder="https://api.deepseek.com/v1" />
                 </Field>
@@ -946,23 +984,10 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
                   <input value={draftAiApiKey} onChange={(e) => updateAiApiKey(e.target.value)} type="password" placeholder={savedAiConfig.hasKey ? "已设置，留空则保留" : "请输入 API Key"} autoComplete="new-password" />
                 </Field>
                 <div className="inline-fields">
-                  <button type="button" className="secondary" disabled={aiTesting || !draftAiConfig.baseUrl} onClick={async () => {
-                    setAiTesting(true);
-                    setAiTestResult(null);
-                    try {
-                      const testBody: { baseUrl: string; apiKey?: string; model?: string } = { baseUrl: draftAiConfig.baseUrl };
-                      if (aiFetchApiKey) testBody.apiKey = aiFetchApiKey;
-                      if (draftAiConfig.model) testBody.model = draftAiConfig.model;
-                      const result = await api<{ ok: boolean; error?: string; models?: string[] }>("/parent/ai-service/test", { method: "POST", body: JSON.stringify(testBody) });
-                      setAiTestResult(result);
-                      if (result.models?.length) setAiModels(result.models);
-                    } catch (err) {
-                      setAiTestResult({ ok: false, error: err instanceof Error ? err.message : "测试失败" });
-                    } finally { setAiTesting(false); }
-                  }}>{aiTesting ? "测试中..." : "测试连接"}</button>
+                  <button type="button" className="secondary" disabled={aiTesting || aiFetching || !draftAiConfig.baseUrl} onClick={() => loadAiModels(true)}>{aiTesting ? "测试中..." : "测试连接"}</button>
                   {aiTestResult && (
                     <span className={aiTestResult.ok ? "success-text" : "error-text"} style={{ fontSize: "0.9em" }}>
-                      {aiTestResult.ok ? "✓ 连接成功" + (aiTestResult.models?.length ? `（${aiTestResult.models.length} 个模型）` : "") : "✗ " + (aiTestResult.error || "失败")}
+                      {aiTestResult.ok ? "✓ 模型列表访问成功" + (aiTestResult.models?.length ? `（${aiTestResult.models.length} 个模型）` : "（未返回可选模型，可手动输入）") : "✗ " + (aiTestResult.error || "失败")}
                     </span>
                   )}
                 </div>
@@ -970,16 +995,16 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
                   <div className="inline-fields">
                     <input
                       aria-label="模型"
-                      list="ai-model-options"
                       value={draftAiConfig.model}
                       onChange={(e) => updateAiDraft({ model: e.target.value })}
                       placeholder="输入或选择模型"
                       style={{ flex: 1 }}
                     />
-                    <datalist id="ai-model-options">
-                      {aiModels.map((model) => <option key={model} value={model} />)}
-                    </datalist>
-                    <button type="button" className="secondary" disabled={aiFetching || !draftAiConfig.baseUrl} onClick={async () => { setAiFetching(true); try { const modelsBody: { baseUrl: string; apiKey?: string } = { baseUrl: draftAiConfig.baseUrl }; if (aiFetchApiKey) modelsBody.apiKey = aiFetchApiKey; const data = await api<{ models: string[] }>("/parent/ai-service/models", { method: "POST", body: JSON.stringify(modelsBody) }); setAiModels(data.models); if (data.models.length && !draftAiConfig.model) updateAiDraft({ model: data.models[0] }); } catch (err) { setError(err instanceof Error ? err.message : "拉取失败"); } finally { setAiFetching(false); } }}>{aiFetching ? "获取中..." : "拉取模型"}</button>
+                    <select aria-label="已拉取模型" disabled={!aiModels.length} value={aiModels.includes(draftAiConfig.model) ? draftAiConfig.model : ""} onChange={(e) => updateAiDraft({ model: e.target.value })}>
+                      <option value="" disabled>{aiModels.length ? "选择已拉取模型" : "暂无可选模型，请拉取或手动输入"}</option>
+                      {aiModels.map((model) => <option key={model} value={model}>{model}</option>)}
+                    </select>
+                    <button type="button" className="secondary" disabled={aiFetching || aiTesting || !draftAiConfig.baseUrl} onClick={() => loadAiModels()}>{aiFetching ? "获取中..." : "拉取模型"}</button>
                   </div>
                 </Field>
                 <Field label="寄语提示词">
@@ -998,6 +1023,7 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
                 <Field label="绘图 Base URL">
                   <input value={draftAiConfig.imageBaseUrl || ""} onChange={(e) => updateAiDraft({ imageBaseUrl: e.target.value })} placeholder="https://api.example.com/v1" />
                 </Field>
+                <p className="muted">绘图使用独立密钥，留空保留旧值。</p>
                 <Field label="绘图 API Key">
                   <input value={draftImageApiKey} onChange={(e) => updateImageApiKey(e.target.value)} type="password" placeholder={savedAiConfig.hasImageKey ? "已设置，留空则保留" : "请输入绘图 API Key"} autoComplete="new-password" />
                 </Field>

@@ -1,16 +1,46 @@
 import { isPrivateUrl } from "../utils.js";
+import { Buffer } from "node:buffer";
 
 export const AI_FETCH_TIMEOUT_MS = 120000;
 export const AI_MAX_OUTPUT_LENGTH = 120;
 
 export class AiProviderError extends Error {
-    constructor(message, { status = 0, code = "AI_PROVIDER_ERROR", retryable = true } = {}) {
+    constructor(message, { status = 0, code = "AI_PROVIDER_ERROR", retryable = true, requestId = "", providerCode = "" } = {}) {
         super(message);
         this.name = "AiProviderError";
         this.status = status;
         this.code = code;
         this.retryable = retryable;
+        this.requestId = requestId;
+        this.providerCode = providerCode;
     }
+}
+
+function officialOpenAI(baseUrl) {
+    try { return new URL(baseUrl).hostname === "api.openai.com"; } catch { return false; }
+}
+
+function apiBase(baseUrl) {
+    const base = baseUrl.replace(/\/+$/, "");
+    return officialOpenAI(base) && new URL(base).pathname === "/" ? `${base}/v1` : base;
+}
+
+function safeDetail(value, apiKey) {
+    let text = String(value || "");
+    if (apiKey) text = text.split(apiKey).join("[redacted]");
+    return text.replace(/Bearer\s+\S+|sk-[A-Za-z0-9_-]+/gi, "[redacted]").replace(/[\r\n\t]+/g, " ").slice(0, 500);
+}
+
+async function responseError(resp, apiKey, label) {
+    const data = await resp.json().catch(() => ({}));
+    const providerCode = safeDetail(data?.error?.code, apiKey);
+    const requestId = safeDetail(resp.headers.get("x-request-id"), apiKey);
+    const detail = safeDetail(data?.error?.message, apiKey);
+    return new AiProviderError(`${label} request failed with ${resp.status}${providerCode ? ` (${providerCode})` : ""}${detail ? `: ${detail}` : ""}${requestId ? ` [request_id: ${requestId}]` : ""}`, {
+        status: resp.status, providerCode, requestId,
+        code: resp.status === 429 ? "AI_RATE_LIMITED" : "AI_SERVICE_ERROR",
+        retryable: resp.status === 429 || resp.status >= 500
+    });
 }
 
 export function truncateAiOutput(text) {
@@ -53,36 +83,44 @@ function providerOrOpenAI(provider) {
     return PROVIDERS[provider] || PROVIDERS.openai;
 }
 
-async function tryListModels(url, headers) {
+async function tryListModels(url, headers, apiKey) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), AI_FETCH_TIMEOUT_MS);
     try {
         const resp = await fetch(url, { headers, signal: controller.signal, redirect: "manual" });
-        clearTimeout(timeoutId);
-        if (!resp.ok) return null;
-        const body = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw await responseError(resp, apiKey, "AI models");
+        const body = await resp.json();
         let raw = [];
         if (Array.isArray(body.data)) raw = body.data;
         else if (Array.isArray(body.models)) raw = body.models;
         else if (Array.isArray(body)) raw = body;
+        else throw new AiProviderError("AI response did not include a model list", { code: "AI_INVALID_RESPONSE", retryable: false });
         return raw
             .map((item) => (typeof item === "string" ? item : item?.id || item?.name || item?.model))
             .filter((v) => typeof v === "string" && v.trim())
             .map((v) => v.trim());
     }
-    catch {
+    catch (error) {
         clearTimeout(timeoutId);
-        return null;
+        if (error instanceof AiProviderError) throw error;
+        throw new AiProviderError(error?.name === "AbortError" ? "AI service request timed out" : "无法读取模型列表", { code: error?.name === "AbortError" ? "AI_TIMEOUT" : "AI_NETWORK_ERROR" });
+    } finally {
+        clearTimeout(timeoutId);
     }
 }
 
 export async function listModels(baseUrl, apiKey) {
     const headers = { "content-type": "application/json" };
     if (apiKey) headers["authorization"] = `Bearer ${apiKey}`;
-    const candidates = [`${baseUrl}/models`, `${baseUrl}/v1/models`];
+    const base = apiBase(baseUrl);
+    const candidates = officialOpenAI(base) ? [`${base}/models`] : [`${base}/models`, `${base}/v1/models`];
     for (const url of candidates) {
-        const result = await tryListModels(url, headers);
-        if (result && result.length > 0) return result;
+        try {
+            return await tryListModels(url, headers, apiKey);
+        } catch (error) {
+            if (error.status === 404 && url !== candidates.at(-1)) continue;
+            throw error;
+        }
     }
     return [];
 }
@@ -101,40 +139,39 @@ export async function callParentAiService(env, prompt, config, options = {}) {
         return "";
     const providerName = options?.provider || detectProvider(baseUrl);
     const provider = providerOrOpenAI(providerName);
-    for (let attempt = 0; attempt <= maxEmptyRetries; attempt++) {
+    const official = officialOpenAI(baseUrl);
+    const emptyRetries = official ? 0 : maxEmptyRetries;
+    for (let attempt = 0; attempt <= emptyRetries; attempt++) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), AI_FETCH_TIMEOUT_MS);
         try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), AI_FETCH_TIMEOUT_MS);
-            const endpoint = `${baseUrl.replace(/\/+$/, "")}${provider.chatEndpoint}`;
+            const endpoint = `${apiBase(baseUrl)}${provider.chatEndpoint}`;
+            const messages = [{ role: "user", content: prompt }];
+            const terra = official && model === "gpt-6.1-terra";
             const resp = await fetch(endpoint, {
                 method: "POST",
                 headers: provider.chatHeaders(apiKey),
-                body: provider.buildChatBody(model, [{ role: "user", content: prompt }], maxTokens),
+                body: terra ? JSON.stringify({ model, messages, max_completion_tokens: noTruncate ? 8192 : 4096, reasoning_effort: "low" }) : provider.buildChatBody(model, messages, maxTokens),
                 signal: controller.signal,
                 redirect: "manual",
             });
-            clearTimeout(timeoutId);
-            if (resp.status === 0 || resp.type === "opaqueredirect") return "";
+            if (resp.status === 0 || resp.type === "opaqueredirect") throw new AiProviderError("AI service redirects are not allowed", { retryable: false });
             if (!resp.ok) {
-                if (throwOnError) {
-                    throw new AiProviderError(`AI service request failed with ${resp.status}`, {
-                        status: resp.status,
-                        code: resp.status === 429 ? "AI_RATE_LIMITED" : "AI_SERVICE_ERROR",
-                        retryable: resp.status === 429 || resp.status >= 500
-                    });
-                }
-                return "";
+                throw await responseError(resp, apiKey, "AI service");
             }
             const data = await resp.json();
+            const choice = data?.choices?.[0];
+            if (choice?.finish_reason === "length") throw new AiProviderError("AI 输出达到 token 上限，请缩短提示词或报告内容", { code: "AI_OUTPUT_LIMIT", retryable: false });
+            if (choice?.message?.refusal || choice?.finish_reason === "content_filter") throw new AiProviderError("AI 拒绝生成本次内容", { code: "AI_REFUSAL", retryable: false });
             const text = stripAiThinking(provider.parseChatResponse(data));
             const cleaned = text.replace(/\s+/g, " ").trim().replace(/，+/g, "，").replace(/。+/g, "。");
             const result = noTruncate ? cleaned : truncateAiOutput(cleaned);
             if (result)
                 return result;
-            if (attempt < maxEmptyRetries)
+            if (attempt < emptyRetries)
                 await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
             else
-                return "";
+                throw new AiProviderError("AI response did not include text", { code: "AI_EMPTY_RESPONSE", retryable: false });
         }
         catch (error) {
             if (throwOnError) {
@@ -145,6 +182,8 @@ export async function callParentAiService(env, prompt, config, options = {}) {
                 });
             }
             return "";
+        } finally {
+            clearTimeout(timeoutId);
         }
     }
     return "";
@@ -189,7 +228,8 @@ export async function callParentImageService(env, prompt, config) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), AI_FETCH_TIMEOUT_MS);
     try {
-        const endpoint = `${baseUrl.replace(/\/+$/, "")}/images/generations`;
+        const official = officialOpenAI(baseUrl);
+        const endpoint = `${apiBase(baseUrl)}/images/generations`;
         const resp = await fetch(endpoint, {
             method: "POST",
             headers: {
@@ -203,24 +243,29 @@ export async function callParentImageService(env, prompt, config) {
                 n: config?.imageN || 1,
                 size: config?.imageSize || "1248x1760",
                 quality: config?.imageQuality || "low",
-                format
+                ...(official ? { output_format: format } : { format })
             }),
             signal: controller.signal,
             redirect: "manual",
         });
-        clearTimeout(timeoutId);
         if (resp.status === 0 || resp.type === "opaqueredirect") {
             throw new AiProviderError("Image AI redirects are not allowed", { status: resp.status, code: "AI_SERVICE_ERROR", retryable: false });
         }
         if (!resp.ok) {
-            throw new AiProviderError(`Image AI request failed with ${resp.status}`, {
-                status: resp.status,
-                code: resp.status === 429 ? "AI_RATE_LIMITED" : "AI_SERVICE_ERROR",
-                retryable: resp.status === 429 || resp.status >= 500
-            });
+            throw await responseError(resp, apiKey, "Image AI");
         }
         const data = await resp.json().catch(() => ({}));
         const imageUrl = parseImageResponse(data, format);
+        const returnedFormat = data?.output_format;
+        const mime = imageUrl.match(/^data:image\/([^;]+);/i)?.[1];
+        const headerStart = imageUrl.indexOf(",") + 1;
+        const bytes = mime ? Buffer.from(imageUrl.slice(headerStart, headerStart + 32), "base64") : null;
+        const signatureFormat = bytes?.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? "png"
+            : bytes?.[0] === 255 && bytes?.[1] === 216 && bytes?.[2] === 255 ? "jpeg"
+            : bytes?.toString("ascii", 0, 4) === "RIFF" && bytes?.toString("ascii", 8, 12) === "WEBP" ? "webp" : "";
+        if (official && [returnedFormat, mime, signatureFormat].some((value) => value && value !== format)) {
+            throw new AiProviderError("Image AI returned a different output format", { code: "AI_IMAGE_FORMAT_MISMATCH", retryable: false });
+        }
         if (!imageUrl) {
             throw new AiProviderError("Image AI response did not include an image", { code: "AI_EMPTY_IMAGE", retryable: false });
         }
@@ -233,5 +278,7 @@ export async function callParentImageService(env, prompt, config) {
             code: error?.name === "AbortError" ? "AI_TIMEOUT" : "AI_NETWORK_ERROR",
             retryable: true
         });
+    } finally {
+        clearTimeout(timeoutId);
     }
 }

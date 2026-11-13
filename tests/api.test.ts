@@ -915,6 +915,26 @@ describe("Parent AI Service Validation", () => {
     expect(scheduled.jobs.map((job: any) => job.enqueued)).toEqual([0, 0, 0]);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+  it.each(["greeting", "weeklyReport", "monthlyReport"])("returns upstream preview failures safely for %s", async (type) => {
+    const actor = { type: "user", role: "parent", id: parentId };
+    const childId = await seedAiChild(1);
+    await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.openai.com/v1", model: "gpt-6.1-terra", prompt: "hello", apiKey: "sk-private" }), env, actor);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: { code: "invalid_api_key", message: "Incorrect key sk-private" } }), { status: 401 })));
+    const r = await safe(handleParentRoutes, "/parent/ai-service/preview", "POST", makeRequest("POST", "/parent/ai-service/preview", { childId, type }), env, actor);
+    expect(r!.status).toBe(502);
+    const result = await r!.json();
+    expect(result.error.message).toContain("invalid_api_key");
+    expect(result.error.message).not.toContain("sk-private");
+    expect(env.DB.prepare("SELECT COUNT(*) as count FROM ai_report_commentaries").first().count).toBe(0);
+    expect(env.DB.prepare("SELECT COUNT(*) as count FROM ai_child_greetings").first().count).toBe(0);
+  });
+  it.each(["test", "models"])("does not report successful model access after 401 (%s)", async (action) => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: { message: "invalid credentials" } }), { status: 401 })));
+    const path = `/parent/ai-service/${action}`;
+    const r = await safe(handleParentRoutes, path, "POST", makeRequest("POST", path, { baseUrl: "https://api.openai.com", model: "gpt-6.1-terra", apiKey: "key" }), env, { type: "user", role: "parent", id: parentId });
+    expect(r!.status).toBe(502);
+    expect((await r!.json()).error.message).toContain("401");
+  });
   it("previews AI content without writing caches", async () => {
     const actor = { type: "user", role: "parent", id: parentId };
     const childId = await seedAiChild(1);
@@ -997,6 +1017,37 @@ describe("Parent AI Service Validation", () => {
     const r = await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId, type: "weeklyReport", text: "text" }), env, actor);
     expect(r!.status).toBe(400);
     expect(env.DB.prepare("SELECT COUNT(*) as count FROM ai_report_commentaries").first().count).toBe(0);
+  });
+  it.each(["cartoon", "checklist", "schedule"])("keeps image 401 diagnostics and does not retry %s jobs", async (kind) => {
+    const actor = { type: "user", role: "parent", id: parentId };
+    const childId = await seedAiChild(1);
+    await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", {
+      baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "text-key",
+      imageBaseUrl: "https://api.openai.com/v1", imageModel: "gpt-image-2.5-sunburst", imageApiKey: "sk-image-private",
+      imagePrompt: "cartoon", checklistImagePrompt: "checklist", scheduleImagePrompt: "schedule"
+    }), env, actor);
+    await safe(handleChildRoutes, "/child-schedule", "PUT", makeRequest("PUT", "/child-schedule", {
+      slots: [{ id: "slot-error", title: "Morning", startMinutes: 480, endMinutes: 540, planHtml: "<p>Reading</p>" }], items: []
+    }), env, { type: "child", role: "child", id: childId, parent_id: parentId, parentId });
+    const mock = vi.fn(async (input: any) => String(input).includes("/chat/completions")
+      ? new Response(JSON.stringify({ choices: [{ message: { content: "commentary" } }] }), { status: 200 })
+      : new Response(JSON.stringify({ error: { code: "invalid_api_key", message: "Incorrect key sk-image-private" } }), { status: 401, headers: { "x-request-id": "req-image" } }));
+    vi.stubGlobal("fetch", mock);
+    const path = kind === "cartoon" ? "/parent/ai-service/cartoon-report" : `/children/${childId}/${kind === "checklist" ? "print-checklist-image" : "schedule-image"}`;
+    const r = await safe(handleParentRoutes, path, "POST", makeRequest("POST", path, { childId, period: "weekly" }), env, actor);
+    expect(r!.status).toBe(200);
+    const queued = (await r!.json()).data;
+    const process = kind === "cartoon" ? processCartoonReportJobs : kind === "checklist" ? processPrintChecklistImageJobs : processScheduleImageJobs;
+    await process(env, { maxJobs: 1 } as any);
+    const get = await safe(handleParentRoutes, `${path}/${queued.id}`, "GET", makeRequest("GET", `${path}/${queued.id}`), env, actor);
+    const failed = (await get!.json()).data;
+    expect(failed.status).toBe("failed");
+    expect(failed.lastError).toContain("401");
+    expect(failed.lastError).toContain("req-image");
+    expect(failed.lastError).not.toContain("sk-image-private");
+    const calls = mock.mock.calls.length;
+    await process(env, { maxJobs: 1 } as any);
+    expect(mock).toHaveBeenCalledTimes(calls);
   });
   it("generates a cartoon weekly report image without caching it", async () => {
     const actor = { type: "user", role: "parent", id: parentId };
@@ -1285,6 +1336,14 @@ describe("Parent AI Service Validation", () => {
 describe("API client auth errors", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("shows upstream AI authentication errors without expiring the app session", async () => {
+    const dispatch = vi.fn();
+    vi.stubGlobal("window", { dispatchEvent: dispatch });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: { code: "AI_SERVICE_ERROR", message: "AI service request failed with 401" } }), { status: 502 })));
+    await expect(api("/parent/ai-service/preview", { method: "POST" })).rejects.toThrow("AI service request failed with 401");
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it("shows bad credentials for login 401 without dispatching unauthorized", async () => {

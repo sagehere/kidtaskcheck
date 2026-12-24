@@ -46,7 +46,17 @@ function runMigrations() {
 
 runMigrations();
 
+import { deliverPending } from "./api/delivery.js";
 const env = createRuntimeEnv();
+let delivering=false;
+async function dispatch(){
+  if(delivering)return;
+  delivering=true;
+  try{await deliverPending(env)}
+  catch(error){console.error("Delivery tick failed",error.message)}
+  finally{delivering=false}
+}
+setInterval(dispatch,10000).unref();
 
 const contentTypes = {
   ".html": "text/html; charset=utf-8",
@@ -125,7 +135,7 @@ function serveStatic(req, res) {
   }
   res.writeHead(200, {
     "content-type": contentTypes[extname(file)] || "application/octet-stream",
-    "cache-control": file.endsWith("index.html") ? "no-store" : "public, max-age=31536000, immutable"
+    "cache-control": file.endsWith("index.html") || file.endsWith("parent-push.js") ? "no-store" : "public, max-age=31536000, immutable"
   });
   if (req.method === "HEAD") {
     res.end();
@@ -145,6 +155,7 @@ const server = createServer(async (req, res) => {
     if (pathname.startsWith("/api")) {
       const response = await handleApiRequest(nodeRequestToWeb(req), env, createNodeExecutionContext());
       await writeWebResponse(res, response);
+      if(response.ok && !["GET","HEAD"].includes(req.method))void dispatch();
       return;
     }
     serveStatic(req, res);

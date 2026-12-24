@@ -1,6 +1,8 @@
+import { aiConfigHash, aiReportConfigHash, ensureAiReportCommentaries } from "./cache.js";
+import { periodKey } from "../../../src/lib/domain.js";
 import { activeAiChild } from "../utils.js";
 import { nowIso, id, ensureColumn, logSystemError, oncePerDb } from "../utils.js";
-import { generateParentAiGreeting, generateReportCommentary, NonRetryableError } from "./orchestrator.js";
+import { previousCompletedReportRange, generateParentAiGreeting, generateReportCommentary, NonRetryableError } from "./orchestrator.js";
 import { AiProviderError } from "./providers.js";
 
 const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 15 * 60_000];
@@ -147,15 +149,71 @@ async function commitWithLease(env, job, write) {
         return write();
     });
 }
+export function textTargets(config, offset, now = nowIso()) {
+    return [
+        { type: "greeting", period: periodKey("daily", now, offset), version: aiConfigHash(config) },
+        ...["weekly", "monthly"].map(kind => ({
+            type: "report_" + kind, period: previousCompletedReportRange(kind, now, offset).label,
+            version: aiReportConfigHash(config, kind)
+        }))
+    ];
+}
+
+// Called inside the settings or preview transaction to invalidate late workers.
+export async function retireTextJobs(env, parentId, target, childId = null) {
+    await ensureAiGenerationQueue(env);
+    await env.DB.prepare(`UPDATE ai_generation_queue SET status='completed', completed_at=?, locked_until=NULL,
+        lease_token=NULL, error_code='superseded' WHERE parent_id=? AND type=? AND period_key=?
+        AND (? IS NULL OR child_id=?)`)
+        .bind(nowIso(), parentId, target.type, target.period, childId, childId).run();
+}
+
+export async function refreshPlan(env, parentId, targets) {
+    if (!targets.length) return [];
+    await ensureAiGenerationQueue(env);
+    if (!await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ai_report_commentaries'").first())
+        await ensureAiReportCommentaries(env);
+    const plan = [];
+    for (const target of targets) {
+        const { type, period, version } = target;
+        const cache = type === "greeting"
+            ? "SELECT 1 FROM ai_child_greetings WHERE child_id=c.id AND previous_week_key=? AND config_hash=?"
+            : "SELECT 1 FROM ai_report_commentaries WHERE child_id=c.id AND parent_id=c.parent_id AND period_key=? AND config_hash=? AND period_type=?";
+        const args = type === "greeting" ? [] : [type.slice(7)];
+        const rows = await env.DB.prepare(`SELECT c.id FROM children c JOIN users p ON p.id=c.parent_id
+            WHERE c.parent_id=? AND c.status='active' AND c.deleted_at IS NULL AND c.ai_enabled=1
+            AND p.status='active' AND p.deleted_at IS NULL AND NOT EXISTS (${cache})
+            AND NOT EXISTS (SELECT 1 FROM ai_generation_queue WHERE parent_id=c.parent_id AND child_id=c.id
+                AND type=? AND period_key=? AND status IN ('processing','pending')) ORDER BY c.id`)
+            .bind(parentId,period,version,...args,type,period).all();
+        if (rows.results.length) plan.push({ ...target, children: rows.results.map(row => row.id) });
+    }
+    return plan;
+}
+
+export async function enqueueRefresh(env, parentId, plan) {
+    let count = 0;
+    for (const { type, period, children } of plan) {
+        for (const childId of children) {
+            const reset = await env.DB.prepare(`UPDATE ai_generation_queue SET status='pending', retry_count=0,
+                error_code=NULL,last_error=NULL,next_attempt_at=?,started_at=NULL,completed_at=NULL,locked_until=NULL,lease_token=NULL
+                WHERE parent_id=? AND child_id=? AND type=? AND period_key=? AND status IN ('completed','failed')`)
+                .bind(nowIso(),parentId,childId,type,period).run();
+            if (reset.meta.changes || await enqueueAiGenerationJob(env,{parentId,childId,type,periodKey:period})) count++;
+        }
+    }
+    return count;
+}
+
 async function runJob(env, job, offset, ranges) {
     const child = await activeAiChild(env, job.parent_id, job.child_id);
     if (!child) throw new NonRetryableError("child_missing");
     const aiOptions = { throwOnError: true };
     if (job.type === "greeting") {
-        return generateParentAiGreeting(env, child, offset, true, { ai: aiOptions, periodKey: job.period_key, input: new Date(Date.parse(job.period_key+"T12:00:00Z")-offset*60000).toISOString(), commitCache:(write) => commitWithLease(env,job,write) });
+        return generateParentAiGreeting(env, child, offset, false, { ai: aiOptions, periodKey: job.period_key, input: new Date(Date.parse(job.period_key+"T12:00:00Z")-offset*60000).toISOString(), commitCache:(write) => commitWithLease(env,job,write) });
     }
     const periodType = job.type === "report_monthly" ? "monthly" : "weekly";
-    return generateReportCommentary(env, child, periodType, job.period_key, offset, true, {
+    return generateReportCommentary(env, child, periodType, job.period_key, offset, false, {
         range: ranges?.[`${job.type}:${job.period_key}`] || rangeFromPeriodKey(job.type, job.period_key, offset),
         ai: aiOptions, commitCache:(write) => commitWithLease(env,job,write)
     });

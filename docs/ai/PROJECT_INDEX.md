@@ -1,6 +1,6 @@
 # PROJECT_INDEX
 
-最近更新：2026-09-07
+最近更新：2026-12-22
 
 ## 项目简介
 
@@ -16,7 +16,7 @@
 - 数据库：SQLite，适配层 `server/sqlite-db.mjs`
 - AI：OpenAI-compatible text/image provider flow，后端队列、缓存和定时刷新在 `server/api/ai`
 - 测试：Vitest，SQLite 内存测试辅助在 `tests/helpers/sqlite-test-db.ts`
-- 部署：Docker Compose，镜像 `ghcr.io/sagehere/kidtaskcheck:latest`
+- 部署：Docker Compose，默认镜像 `ghcr.io/sagehere/kidtaskcheck:latest`，可用 KIDTASK_IMAGE 固定摘要
 - 运行时：Node.js 24（与 Dockerfile 一致，使用内置 node:sqlite）。
 
 ## 主要目录
@@ -55,7 +55,7 @@
 - SQLite 验证：`npm run db:verify:sqlite`
 - Docker 更新：`docker compose pull && docker compose up -d`
 
-以上为应用命令；本工作站 shell 使用 RTK 包装，见 [AGENTS.md](../../AGENTS.md)。PowerShell 启用内置调度时先设置 `$env:ENABLE_BUILTIN_SCHEDULER="true"`，再运行服务；等号前缀写法适用于 Bash。
+PowerShell 启用内置调度时，先设置 `$env:ENABLE_BUILTIN_SCHEDULER="true"`，再运行 `npm run server`。上面的等号前缀写法适用于 Bash。
 
 部署与备份：[README](../../README.md)、[Docker 网络配置](../../DOCKER_DEPLOY.md)。用户操作：[USER_MANUAL](../../USER_MANUAL.md)。
 

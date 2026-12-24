@@ -37,7 +37,7 @@ cd /opt/stacks/taskcheck
 ```yaml
 services:
   app:
-    image: ghcr.io/sagehere/kidtaskcheck:latest
+    image: ${KIDTASK_IMAGE:-ghcr.io/sagehere/kidtaskcheck:latest}
     restart: unless-stopped
     ports:
       - "100:3000"
@@ -165,7 +165,7 @@ APP_URL: https://kid.example.com
 
 ### 7. 更新应用
 
-以后更新到最新镜像时，在部署目录执行：
+升级前请先按[固定版本升级和回退](DOCKER_DEPLOY.md#固定版本升级和回退)备份并核对镜像。确认后执行以下命令。
 
 ```bash
 docker compose pull
@@ -319,3 +319,7 @@ npm run db:repair:0002
 - 数据库迁移通常是追加式变更，不要随意删除历史业务表。
 - 多家庭数据查询必须按 `parent_id` 隔离。
 - 定期备份 `data/taskcheck.sqlite`。
+
+## 协作和验收
+
+项目目前未授予开源许可。参阅[贡献与问题反馈](CONTRIBUTING.md)、[版本变更](CHANGELOG.md)和[本地验收及试用表](docs/BENCHMARK_ACCEPTANCE.md)。

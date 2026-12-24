@@ -183,6 +183,6 @@ export function buildReportAiPrompt(child, reportData, config, periodType, offse
         parts.push(`兑换奖励：${reportData.rewards.map((r) => r.title).join("、")}。`);
     const activeTasks = (reportData.assignments?.tasks || []).filter((t) => t.is_active).length;
     const activeRewards = (reportData.assignments?.rewards || []).filter((r) => r.is_active).length;
-    parts.push(`当前设置有 ${activeTasks} 个活跃任务、${activeRewards} 个活跃奖励。请最后给出下一周期可执行的1至3项行动。`);
+    parts.push(`当前设置有 ${activeTasks} 个活跃任务、${activeRewards} 个活跃奖励。请最后给出下一周期可执行的1至3项行动。每条建议独立一行，以【审核】【积分】【反馈】【成就】中的一个标签开头，只引用该类本期统计事实。`);
     return `${userPrompt}\n\n孩子${periodLabel}表现数据：\n${parts.join("\n")}`;
 }

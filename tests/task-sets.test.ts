@@ -3,6 +3,7 @@ import { resetTestEnv } from "./helpers/setup";
 import { ensureAdmin, hashPassword, id } from "../server/api/utils.js";
 import { handleChildRoutes } from "../server/api/routes/child.js";
 import { handleParentRoutes } from "../server/api/routes/parent.js";
+import { handleSharedRoutes } from "../server/api/routes/shared.js";
 import { schedulerTick } from "../server/scheduler-tick.mjs";
 
 function request(method: string, path: string, body?: any) {
@@ -31,6 +32,7 @@ describe("task sets", () => {
     }
     const create = request("POST", "/task-sets", { title: "晨间任务", taskIds: [taskA, taskB], iconType: "emoji", iconValue: "🧩", isActive: true });
     expect((await safe(handleParentRoutes, "/task-sets", "POST", create, env, parent()))!.status).toBe(200);
+    env.DB.exec("UPDATE task_sets SET settlement_mode='round',recurrence_started_at=NULL");
   });
 
   async function submitAndApprove(taskId: string, completionLabel?: string) {
@@ -46,6 +48,7 @@ describe("task sets", () => {
     env.DB.prepare("DELETE FROM task_sets").run();
     const response = await safe(handleParentRoutes, "/task-sets", "POST", request("POST", "/task-sets", { title: "九月目标", taskIds, settlementMode: "window", windowStart: "2026-09-01", windowEnd: "2026-09-01", windowWeekdays: [2], iconType: "emoji", iconValue: "🧩", isActive: true }), env, parent());
     expect(response!.status).toBe(200);
+    env.DB.exec("UPDATE task_sets SET window_type='custom',window_start='2026-09-01',window_end='2026-09-01',window_weekdays='[2]',recurrence_started_at=NULL");
     return env.DB.prepare("SELECT id FROM task_sets WHERE parent_id=?").bind(parentId).first() as any;
   }
 
@@ -96,11 +99,56 @@ describe("task sets", () => {
     expect(env.DB.prepare("SELECT amount FROM point_ledger WHERE source_type='task_set'").first().amount).toBe(10);
   });
 
-  it("locks member changes while an approved submission is waiting for its pair", async () => {
+  it("reports the submitted day and waits until the cycle closes", async () => {
+    env.DB.exec("UPDATE task_sets SET settlement_mode='window',window_type='daily',recurrence_started_at='2026-08-31T00:00:00.000Z'");
+    await submitAndApprove(taskA);
+    await submitAndApprove(taskB);
+    expect(env.DB.prepare("SELECT body FROM notifications WHERE event_type='task_approved' ORDER BY rowid DESC LIMIT 1").first().body).toContain("2/2");
+    expect(env.DB.prepare("SELECT COUNT(*) n FROM point_ledger").first().n).toBe(0);
+    vi.setSystemTime(new Date("2026-09-01T00:00:00Z"));
+    await schedulerTick(env,new Date());
+    await schedulerTick(env,new Date());
+    expect(env.DB.prepare("SELECT amount FROM point_ledger WHERE source_type='task_set'").all().results).toEqual([{amount:12}]);
+  });
+
+  it("keeps late reviews in their submitted cycle and blocks destructive edits until resolved", async () => {
+    env.DB.exec("UPDATE task_sets SET settlement_mode='window',window_type='daily',recurrence_started_at='2026-08-31T00:00:00.000Z'");
+    const setId = env.DB.prepare("SELECT id FROM task_sets").first().id;
+    const patch = (payload: any) => safe(handleParentRoutes,`/task-sets/${setId}`,"PATCH",request("PATCH",`/task-sets/${setId}`,payload),env,parent());
+    await submitAndApprove(taskA);
+    const submitB = () => safe(handleChildRoutes,"/task-submissions","POST",request("POST","/task-submissions",{taskId:taskB}),env,child());
+    await submitB();
+    vi.setSystemTime(new Date("2026-09-01T01:00:00Z"));
+    expect((await schedulerTick(env,new Date())).taskSetWindows.waitingReview).toBe(1);
+    await submitB();
+    const path = "/dashboard/parent";
+    const view = await safe(handleSharedRoutes,path,"GET",new Request("http://localhost/api"+path),env,parent());
+    const rows = (await view!.json() as any).data.pendingSubmissions;
+    expect(rows.map((row:any) => row.taskSetProgress.completed)).toEqual([1,0]);
+    expect((await patch({title:"新名称"}))!.status).toBe(200);
+    expect((await patch({windowType:"weekly"}))!.status).toBe(409);
+    const category = "/task-categories/cat";
+    expect((await safe(handleParentRoutes,category,"DELETE",request("DELETE",category),env,parent()))!.status).toBe(409);
+    expect(env.DB.prepare("SELECT is_active FROM task_categories WHERE id='cat'").first().is_active).toBe(1);
+    const review = `/task-submissions/${rows[0].id}/review`;
+    const response = await safe(handleParentRoutes,review,"PATCH",request("PATCH",review,{approved:true}),env,parent());
+    expect((await response!.json() as any).data.progress.completed).toBe(2);
+    expect((await schedulerTick(env,new Date())).taskSetWindows.settled).toBe(1);
+    expect((await patch({taskIds:[taskB]}))!.status).toBe(409);
+  });
+
+  it("allows pure sorting but locks member changes while an approved submission is waiting for its pair", async () => {
     await submitAndApprove(taskA);
     const set = env.DB.prepare("SELECT id FROM task_sets WHERE parent_id=?").bind(parentId).first() as any;
     const response = await safe(handleParentRoutes, `/task-sets/${set.id}`, "PATCH", request("PATCH", `/task-sets/${set.id}`, { taskIds: [taskB, taskA] }), env, parent());
-    expect(response!.status).toBe(409);
+    expect(response!.status).toBe(200);
+    expect(env.DB.prepare("SELECT settlement_mode FROM task_sets").first().settlement_mode).toBe("round");
+    const path = `/task-sets/${set.id}`;
+    const changed = await safe(handleParentRoutes,path,"PATCH",request("PATCH",path,{ taskIds:[taskB] }),env,parent());
+    expect(changed!.status).toBe(409);
+    expect((await safe(handleParentRoutes,path,"DELETE",request("DELETE",path),env,parent()))!.status).toBe(409);
+    await submitAndApprove(taskB);
+    expect(env.DB.prepare("SELECT amount FROM point_ledger WHERE source_type='task_set'").first().amount).toBe(12);
   });
 
   it("settles a completed time window exactly once in the scheduler", async () => {

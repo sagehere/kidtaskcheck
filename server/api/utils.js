@@ -1,5 +1,7 @@
 import { DEFAULT_TIMEZONE_OFFSET_MINUTES, consecutiveDayStreak, consecutiveSameTaskStreak, daysWithoutEvents, inAchievementWindow, isWeekdayAllowed, localDateKey, nextPeriodReset, normalizeTaskSubmissionDeadline, normalizeWeekdays, periodKey, prerequisitePeriodKey, reportWindowRange, signedPoints, weekdayInTimezone } from "../../src/lib/domain.js";
 import { toDate, taskSubmissionDeadlineState } from "../../src/lib/domain.js";
+import { leaveDays } from "./leave.js";
+import { rotations,onDuty } from "./rotation.js";
 export const json = (data, init) => new Response(JSON.stringify(data), {
     ...init,
     headers: { "content-type": "application/json; charset=utf-8", ...(init?.headers || {}) }
@@ -813,7 +815,7 @@ function memberFirstEligibleDate(member, taskSet, periodKeyValue, timezoneOffset
     }
     return null;
 }
-function taskSetWindowRequirements(taskSet, members, timezoneOffsetMinutes) {
+function taskSetWindowRequirements(taskSet, members, timezoneOffsetMinutes, days) {
     const window = taskSetWindow(taskSet);
     if (!window) return [];
     const requirements = [];
@@ -821,7 +823,7 @@ function taskSetWindowRequirements(taskSet, members, timezoneOffsetMinutes) {
     const end = Date.UTC(window.end.year, window.end.month - 1, window.end.day);
     for (; cursor.getTime() <= end; cursor.setUTCDate(cursor.getUTCDate() + 1)) {
         const weekday = cursor.getUTCDay();
-        if (!window.weekdays.includes(weekday)) continue;
+        if (!window.weekdays.includes(weekday) || days?.has(cursor.toISOString().slice(0,10))) continue;
         const at = dateAtTimezoneDay({ year: cursor.getUTCFullYear(), month: cursor.getUTCMonth() + 1, day: cursor.getUTCDate() }, timezoneOffsetMinutes);
         for (const member of members) {
             if (!normalizeWeekdays(member.enabled_weekdays).includes(weekday)) continue;
@@ -833,7 +835,7 @@ function taskSetWindowRequirements(taskSet, members, timezoneOffsetMinutes) {
     }
     return requirements;
 }
-function recurringTaskSetRequirements(taskSet, members, cycle, timezoneOffsetMinutes) {
+function recurringTaskSetRequirements(taskSet, members, cycle, timezoneOffsetMinutes, days) {
     const endKey = localDateKey(new Date(toDate(cycle.endAt).getTime() - 1), timezoneOffsetMinutes);
     const startKey = localDateKey(cycle.startAt, timezoneOffsetMinutes);
     const requirements = new Map();
@@ -844,14 +846,17 @@ function recurringTaskSetRequirements(taskSet, members, cycle, timezoneOffsetMin
             if (member.period === "once" || !normalizeWeekdays(member.enabled_weekdays).includes(weekday)) continue;
             const periodKeyValue = periodKey(member.period, at, timezoneOffsetMinutes);
             const first = memberFirstEligibleDate(member, taskSet, periodKeyValue, timezoneOffsetMinutes);
-            if (first !== key) continue;
+            // Keep the original cycle owner even when its first eligible day is on leave.
+            if (!first || first < startKey || first > key || days?.has(key)) continue;
+            if (first !== key && (!days?.has(first) || !normalizeWeekdays(taskSet.window_weekdays).includes(weekday))) continue;
+            if (days?.has(first) && taskSubmissionDeadlineState(member.period,member.submission_deadline_json,localMidnight(key,timezoneOffsetMinutes),timezoneOffsetMinutes).locked) continue;
             requirements.set(`${member.task_id}:${periodKeyValue}`, { key: `${member.task_id}:${periodKeyValue}`, taskId: member.task_id, periodKey: periodKeyValue, requiredCount: Number(member.is_required) ? Math.max(1, Number(member.required_count || 1)) : 1 });
         }
     }
     return [...requirements.values()];
 }
 async function taskSetMembers(env, taskSetId) {
-    return (await env.DB.prepare(`SELECT m.task_set_id, m.task_id, m.sort_order, t.title, t.points, t.period, t.enabled_weekdays, t.is_required, t.required_count, t.grading_mode, t.completion_standards_json
+    return (await env.DB.prepare(`SELECT m.task_set_id, m.task_id, m.sort_order, t.title, t.points, t.period, t.enabled_weekdays, t.submission_deadline_json, t.is_required, t.required_count, t.grading_mode, t.completion_standards_json
 FROM task_set_members m JOIN tasks t ON t.id=m.task_id WHERE m.task_set_id=? ORDER BY m.sort_order`).bind(taskSetId).all()).results;
 }
 export async function taskSetEligibleChildIds(env, parentId, taskIds) {
@@ -918,7 +923,7 @@ export async function listTaskSets(env, parentId) {
     if (!sets.length) return [];
     const ids = sets.map((row) => row.id);
     const placeholders = ids.map(() => "?").join(",");
-    const members = (await env.DB.prepare(`SELECT m.task_set_id, m.task_id, m.sort_order, t.title, t.points, t.period, t.enabled_weekdays, t.is_required, t.required_count, t.grading_mode, t.completion_standards_json
+    const members = (await env.DB.prepare(`SELECT m.task_set_id, m.task_id, m.sort_order, t.title, t.points, t.period, t.enabled_weekdays, t.submission_deadline_json, t.is_required, t.required_count, t.grading_mode, t.completion_standards_json
 FROM task_set_members m JOIN tasks t ON t.id=m.task_id
 WHERE m.task_set_id IN (${placeholders}) ORDER BY m.task_set_id, m.sort_order`).bind(...ids).all()).results;
     const bySet = new Map();
@@ -937,30 +942,60 @@ WHERE m.task_set_id IN (${placeholders}) ORDER BY m.task_set_id, m.sort_order`).
         return { ...set, settlementMode: taskSetMode(set), windowType: taskSetWindowType(set), windowStart: set.window_start || null, windowEnd: set.window_end || null, windowWeekdays: normalizeWeekdays(set.window_weekdays), recurrenceStartedAt: set.recurrence_started_at || null, recurrenceStoppedAt: set.recurrence_stopped_at || null, members: possible, taskIds: rows.map((row) => row.task_id), eligibleChildIds: await taskSetEligibleChildIds(env, parentId, rows.map((row) => row.task_id)), minPoints: possible.reduce((sum, row) => sum + row.minPoints, 0), maxPoints: possible.reduce((sum, row) => sum + row.maxPoints, 0) };
     }));
 }
-async function taskSetWindowProgress(env, taskSet, childId) {
-    const offset = await timezoneOffsetMinutes(env);
-    const members = await taskSetMembers(env, taskSet.id);
+export async function childTaskSetsWithProgress(env, sets, child, offset, submittedAt, days) {
+    days ??= await leaveDays(env,child.parent_id,child.id);
     const now = nowIso();
-    const cycle = taskSetWindowType(taskSet) === "custom" ? taskSetCycle(taskSet, now, offset) : taskSetCycle(taskSet, taskSet.recurrence_stopped_at || now, offset);
+    const windows = new Map();
+    for (const set of sets) {
+        if (taskSetMode(set) !== "window") continue;
+        const at = taskSetWindowType(set) === "custom" ? now : submittedAt || set.recurrence_stopped_at || now;
+        const cycle = taskSetCycle(set, at, offset);
+        if (cycle) windows.set(set.id, { id:set.id, cycle, counts:new Map(), pending:0 });
+    }
+    if (windows.size) {
+        const ranges = JSON.stringify([...windows.values()].map(({id,cycle}) => [id, cycle.startAt, cycle.endAt, cycle.key, cycle.type]));
+        const rows = await env.DB.prepare(`SELECT s.task_set_id,s.task_id,s.period_key,s.status,COUNT(*) n
+            FROM json_each(?) w JOIN task_submissions s ON s.task_set_id=json_extract(w.value,'$[0]')
+            WHERE s.parent_id=? AND s.child_id=? AND s.status IN ('approved','pending')
+            AND s.submitted_at>=json_extract(w.value,'$[1]') AND s.submitted_at<json_extract(w.value,'$[2]')
+            GROUP BY s.task_set_id,s.task_id,s.period_key,s.status`).bind(ranges,child.parent_id,child.id).all();
+        for (const row of rows.results) {
+            const win = windows.get(row.task_set_id);
+            if (row.status === "pending") win.pending += row.n;
+            else win.counts.set(`${row.task_id}:${row.period_key}`, row.n);
+        }
+        const settlements = await env.DB.prepare(`SELECT json_extract(w.value,'$[0]') id,
+            (SELECT status FROM task_set_settlements WHERE parent_id=? AND child_id=? AND task_set_id=json_extract(w.value,'$[0]')
+            AND (cycle_key=json_extract(w.value,'$[3]') OR (json_extract(w.value,'$[4]')='custom' AND cycle_key IS NULL))
+            ORDER BY created_at DESC LIMIT 1) status,
+            (SELECT COUNT(*) FROM task_set_settlements WHERE parent_id=? AND child_id=? AND task_set_id=json_extract(w.value,'$[0]')
+            AND status='awaiting_decision') decisions FROM json_each(?) w`)
+            .bind(child.parent_id,child.id,child.parent_id,child.id,ranges).all();
+        for (const row of settlements.results) Object.assign(windows.get(row.id), row);
+    }
+    return Promise.all(sets.map(async set => ({ ...set, progress: taskSetMode(set) === "window"
+        ? windowProgress(set, windows.get(set.id), offset, now, days)
+        : await taskSetProgress(env, set.id, child.id) })));
+}
+function windowProgress(taskSet, win, offset, now, days) {
+    const members = taskSet.members;
+    const cycle = win?.cycle;
     if (!cycle) return { mode: "window", status: "upcoming", completed: 0, total: 0, pending: 0, settledRounds: 0, windowType: taskSetWindowType(taskSet), awaitingDecisionCount: 0 };
     if (taskSetWindowType(taskSet) === "custom" && localDateKey(now, offset) < taskSet.window_start)
-        return { mode: "window", status: "upcoming", completed: 0, total: taskSetWindowRequirements(taskSet, members, offset).length, pending: 0, settledRounds: 0, windowType: "custom", windowStart: taskSet.window_start, windowEnd: taskSet.window_end, windowWeekdays: normalizeWeekdays(taskSet.window_weekdays), cycleKey: cycle.key, cycleStart: cycle.startAt, cycleEnd: cycle.endAt, nextResetAt: null, awaitingDecisionCount: 0 };
-    const requirements = taskSetWindowType(taskSet) === "custom" ? taskSetWindowRequirements(taskSet, members, offset) : recurringTaskSetRequirements(taskSet, members, cycle, offset);
-    const [approvedRows, pendingRow, settlement, decisions] = await Promise.all([
-        env.DB.prepare("SELECT task_id, period_key, approved_points FROM task_submissions WHERE task_set_id=? AND child_id=? AND status='approved' AND submitted_at>=? AND submitted_at<?").bind(taskSet.id, childId, cycle.startAt, cycle.endAt).all(),
-        env.DB.prepare("SELECT COUNT(*) v FROM task_submissions WHERE task_set_id=? AND child_id=? AND status='pending' AND submitted_at>=? AND submitted_at<?").bind(taskSet.id, childId, cycle.startAt, cycle.endAt).first(),
-        env.DB.prepare("SELECT * FROM task_set_settlements WHERE task_set_id=? AND child_id=? AND (cycle_key=? OR (?='custom' AND cycle_key IS NULL)) ORDER BY created_at DESC LIMIT 1").bind(taskSet.id, childId, cycle.key, cycle.type).first(),
-        env.DB.prepare("SELECT COUNT(*) v FROM task_set_settlements WHERE task_set_id=? AND child_id=? AND status='awaiting_decision'").bind(taskSet.id, childId).first()
-    ]);
-    const counts = new Map();
-    for (const row of approvedRows.results) counts.set(`${row.task_id}:${row.period_key}`, (counts.get(`${row.task_id}:${row.period_key}`) || 0) + 1);
+        return { mode: "window", status: "upcoming", completed: 0, total: taskSetWindowRequirements(taskSet, members, offset, days).length, pending: 0, settledRounds: 0, windowType: "custom", windowStart: taskSet.window_start, windowEnd: taskSet.window_end, windowWeekdays: normalizeWeekdays(taskSet.window_weekdays), cycleKey: cycle.key, cycleStart: cycle.startAt, cycleEnd: cycle.endAt, nextResetAt: null, awaitingDecisionCount: 0 };
+    const requirements = taskSetWindowType(taskSet) === "custom" ? taskSetWindowRequirements(taskSet, members, offset, days) : recurringTaskSetRequirements(taskSet, members, cycle, offset, days);
+    const { counts, pending, decisions } = win;
     const completed = requirements.filter((item) => (counts.get(item.key) || 0) >= item.requiredCount).length;
-    const status = settlement?.status || (Number(pendingRow?.v || 0) ? "waiting_review" : "active");
-    return { mode: "window", status, completed, total: requirements.length, pending: Number(pendingRow?.v || 0), settledRounds: settlement?.status === "settled" ? 1 : 0, windowType: taskSetWindowType(taskSet), windowStart: taskSet.window_start, windowEnd: taskSet.window_end, windowWeekdays: normalizeWeekdays(taskSet.window_weekdays), cycleKey: cycle.key, cycleStart: cycle.startAt, cycleEnd: cycle.endAt, nextResetAt: taskSetWindowType(taskSet) === "custom" ? null : recurringCycleBounds(taskSetWindowType(taskSet), now, offset)?.endAt, awaitingDecisionCount: Number(decisions?.v || 0) };
+    const status = win.status || (pending ? "waiting_review" : "active");
+    return { mode: "window", status, completed, total: requirements.length, pending, settledRounds: win.status === "settled" ? 1 : 0, windowType: taskSetWindowType(taskSet), windowStart: taskSet.window_start, windowEnd: taskSet.window_end, windowWeekdays: normalizeWeekdays(taskSet.window_weekdays), cycleKey: cycle.key, cycleStart: cycle.startAt, cycleEnd: cycle.endAt, nextResetAt: taskSetWindowType(taskSet) === "custom" ? null : recurringCycleBounds(taskSetWindowType(taskSet), now, offset)?.endAt, awaitingDecisionCount: decisions };
 }
-export async function taskSetProgress(env, taskSetId, childId) {
+export async function taskSetProgress(env, taskSetId, childId, submittedAt) {
     const taskSet = await env.DB.prepare("SELECT * FROM task_sets WHERE id=? AND deleted_at IS NULL").bind(taskSetId).first();
-    if (taskSetMode(taskSet) === "window") return taskSetWindowProgress(env, taskSet, childId);
+    if (taskSetMode(taskSet) === "window") {
+        taskSet.members = await taskSetMembers(env, taskSetId);
+        const [set] = await childTaskSetsWithProgress(env, [taskSet], { id:childId, parent_id:taskSet.parent_id }, await timezoneOffsetMinutes(env), submittedAt);
+        return set.progress;
+    }
     const members = (await env.DB.prepare("SELECT task_id FROM task_set_members WHERE task_set_id=? ORDER BY sort_order").bind(taskSetId).all()).results;
     if (!members.length) return { approved: 0, pending: 0, total: 0, settledRounds: 0 };
     const taskIds = members.map((row) => row.task_id);
@@ -978,7 +1013,7 @@ GROUP BY s.task_id`).bind(taskSetId, childId, ...taskIds).all(),
 export async function settleTaskSetIfReady(env, submission, audit) {
     const taskSet = await env.DB.prepare("SELECT * FROM task_sets WHERE id=? AND parent_id=? AND deleted_at IS NULL").bind(submission.task_set_id, submission.parent_id).first();
     if (!taskSet) return { settled: false, taskSet: null, progress: { approved: 0, pending: 0, total: 0, settledRounds: 0 } };
-    if (taskSetMode(taskSet) === "window") return { settled: false, taskSet, progress: await taskSetProgress(env, taskSet.id, submission.child_id) };
+    if (taskSetMode(taskSet) === "window") return { settled: false, taskSet, progress: await taskSetProgress(env, taskSet.id, submission.child_id, submission.submitted_at) };
     const members = (await env.DB.prepare("SELECT m.task_id, t.title FROM task_set_members m JOIN tasks t ON t.id=m.task_id WHERE m.task_set_id=? ORDER BY m.sort_order").bind(taskSet.id).all()).results;
     const selected = [];
     for (const member of members) {
@@ -1027,15 +1062,16 @@ export async function settleTaskSetWindows(env, at = nowIso()) {
 async function settleTaskSetWindowsInner(env,at) {
     const offset = await timezoneOffsetMinutes(env);
     const sets = (await env.DB.prepare("SELECT * FROM task_sets WHERE settlement_mode='window' AND deleted_at IS NULL AND (is_active=1 OR recurrence_stopped_at IS NOT NULL)").all()).results;
+    const leaves=new Map();
     const result = { settled: 0, awaitingDecision: 0, waitingReview: 0 };
     for (const taskSet of sets) {
         if (taskSetWindowType(taskSet) === "custom" && Number(taskSet.is_active) === 0) continue;
         const members = await taskSetMembers(env, taskSet.id);
         const childIds = await taskSetEligibleChildIds(env, taskSet.parent_id, members.map((member) => member.task_id));
         for (const cycle of taskSetCyclesToSettle(taskSet, at, offset)) {
-            const requirements = taskSetWindowType(taskSet) === "custom" ? taskSetWindowRequirements(taskSet, members, offset) : recurringTaskSetRequirements(taskSet, members, cycle, offset);
-            if (!requirements.length) continue;
             for (const childId of childIds) {
+                if(!leaves.has(childId))leaves.set(childId,await leaveDays(env,taskSet.parent_id,childId));
+                const days=leaves.get(childId);
                 const existing = await env.DB.prepare("SELECT id FROM task_set_settlements WHERE task_set_id=? AND child_id=? AND (cycle_key=? OR (?='custom' AND cycle_key IS NULL)) LIMIT 1").bind(taskSet.id, childId, cycle.key, cycle.type).first();
                 if (existing) continue;
                 const pending = await env.DB.prepare("SELECT 1 FROM task_submissions WHERE task_set_id=? AND child_id=? AND status='pending' AND submitted_at>=? AND submitted_at<? LIMIT 1").bind(taskSet.id, childId, cycle.startAt, cycle.endAt).first();
@@ -1043,6 +1079,8 @@ async function settleTaskSetWindowsInner(env,at) {
                 const approved = (await env.DB.prepare("SELECT s.id, s.task_id, s.approved_points, s.period_key, t.title FROM task_submissions s JOIN tasks t ON t.id=s.task_id WHERE s.task_set_id=? AND s.child_id=? AND s.status='approved' AND s.submitted_at>=? AND s.submitted_at<? ORDER BY s.reviewed_at, s.submitted_at, s.id").bind(taskSet.id, childId, cycle.startAt, cycle.endAt).all()).results;
                 const counts = new Map();
                 for (const row of approved) counts.set(`${row.task_id}:${row.period_key}`, (counts.get(`${row.task_id}:${row.period_key}`) || 0) + 1);
+                const requirements = taskSetWindowType(taskSet) === "custom" ? taskSetWindowRequirements(taskSet,members,offset,days) : recurringTaskSetRequirements(taskSet,members,cycle,offset,days);
+                if(!requirements.length && !approved.length) continue;
                 const successful = requirements.every((item) => (counts.get(item.key) || 0) >= item.requiredCount);
                 const settlementId = id();
                 const totalPoints = approved.reduce((sum, row) => sum + Number(row.approved_points || 0), 0);
@@ -1344,6 +1382,7 @@ AND t.period IN ('daily','weekly','monthly')${onlyChildId ? " AND ta.child_id=?"
     }
     candidates.sort((a, b) => a.end.localeCompare(b.end) || a.task.id.localeCompare(b.task.id) || a.task.child_id.localeCompare(b.task.child_id));
     let settled = 0;
+    const familyRules=new Map(), leaves=new Map();
     for (const { task, cursor, end, activeFrom } of candidates.slice(0, 200)) {
         const periodKeyValue = periodKey(task.period, cursor, offset);
         const businessAt = new Date(Date.parse(end) - 1).toISOString();
@@ -1351,11 +1390,14 @@ AND t.period IN ('daily','weekly','monthly')${onlyChildId ? " AND ta.child_id=?"
 (task_id,child_id,parent_id,rule_updated_at,next_period_at) VALUES (?,?,?,?,?)
 ON CONFLICT(task_id,child_id) DO UPDATE SET rule_updated_at=excluded.rule_updated_at,next_period_at=excluded.next_period_at`)
             .bind(task.id, task.child_id, task.parent_id, activeFrom, end).run();
+        if(!familyRules.has(task.parent_id))familyRules.set(task.parent_id,await rotations(env,task.parent_id));
+        if(!onDuty(familyRules.get(task.parent_id),task,task.child_id,periodKeyValue))continue;
         // A requirement only applies if this period contained a permitted submission day.
+        if(!leaves.has(task.child_id))leaves.set(task.child_id,await leaveDays(env,task.parent_id,task.child_id));
         let canSubmit = false;
         for (let day = Math.max(Date.parse(cursor), Date.parse(activeFrom)); day < Date.parse(end);) {
             const date = new Date(day).toISOString();
-            if (isWeekdayAllowed(task.enabled_weekdays, date, offset)
+            if (!leaves.get(task.child_id).has(localDateKey(date,offset)) && isWeekdayAllowed(task.enabled_weekdays, date, offset)
                 && !taskSubmissionDeadlineState(task.period, task.submission_deadline_json, date, offset).locked) { canSubmit = true; break; }
             day = Date.parse(nextPeriodReset("daily", date, offset));
         }
@@ -2074,19 +2116,32 @@ export async function completedTaskCount(env, childId, taskId, periodKeyValue = 
 WHERE f.child_id=? AND f.event_type='task' AND json_extract(f.data_json,'$.task_id')=?${periodKeyValue ? " AND json_extract(f.data_json,'$.period_key')=?" : ""}`).bind(...params).first();
     return Number(row?.v || 0) + Number(archived?.v || 0);
 }
-export async function unmetRewardPrerequisites(env, rewardId, childId, at = nowIso()) {
-    const rows = await rewardPrerequisites(env, rewardId);
-    const offset = await timezoneOffsetMinutes(env);
-    const unmet = [];
-    for (const row of rows) {
-        const taskPeriod = row.period || "once";
-        const pkey = prerequisitePeriodKey(taskPeriod, at, offset);
-        const completed = await completedTaskCount(env, childId, row.task_id, pkey);
-        if (completed < Number(row.required_count || 1)) {
-            unmet.push({ ...row, completed });
-        }
+export async function missingRewardTasks(env, ids, child, offset, at = nowIso()) {
+    const missing = new Map();
+    if (!ids.length) return missing;
+    await ensureArchiveFacts(env);
+    const periods = ["daily","weekly","monthly"].map(period => prerequisitePeriodKey(period, at, offset));
+    const rows = (await env.DB.prepare(`WITH required AS (
+        SELECT rp.reward_id, t.id task_id, rp.required_count,
+          CASE WHEN ta.child_id IS NOT NULL AND t.deleted_at IS NULL AND t.is_active=1 THEN t.title ELSE '前置任务' END title,
+          CASE t.period WHEN 'daily' THEN ? WHEN 'weekly' THEN ? WHEN 'monthly' THEN ? END pkey
+        FROM reward_prerequisites rp JOIN tasks t ON t.id=rp.task_id AND t.parent_id=?
+        LEFT JOIN task_assignees ta ON ta.task_id=t.id AND ta.child_id=?
+        WHERE rp.reward_id IN (SELECT value FROM json_each(?))
+    ), facts AS (
+        SELECT task_id, period_key FROM task_submissions WHERE parent_id=? AND child_id=? AND status='approved'
+        UNION ALL SELECT json_extract(data_json,'$.task_id'), json_extract(data_json,'$.period_key')
+        FROM activity_archive_facts WHERE parent_id=? AND child_id=? AND event_type='task'
+    )
+    SELECT r.reward_id,r.task_id,r.title,r.required_count,COUNT(f.task_id) completed FROM required r
+    LEFT JOIN facts f ON f.task_id=r.task_id AND (r.pkey IS NULL OR f.period_key=r.pkey)
+    GROUP BY r.reward_id,r.task_id HAVING COUNT(f.task_id)<r.required_count`)
+        .bind(...periods, child.parent_id, child.id, JSON.stringify(ids), child.parent_id, child.id, child.parent_id, child.id).all()).results;
+    for (const {reward_id, ...item} of rows) {
+        if (!missing.has(reward_id)) missing.set(reward_id, []);
+        missing.get(reward_id).push(item);
     }
-    return unmet;
+    return missing;
 }
 export async function rewardLockedByAchievement(env, rewardId, childId) {
     const rows = (await env.DB.prepare(`SELECT a.id, ca.unlocked_at
@@ -2581,11 +2636,18 @@ export async function captureConfigGroupSnapshot(env, parentId) {
     await ensureFeedbackSchema(env);
     await ensureCriticismRemedySchema(env);
     const config = await listConfig(env, parentId);
+    await pauseExportedRotations(env,parentId,config.tasks);
     const children = (await env.DB.prepare("SELECT id, display_name FROM children WHERE parent_id=? AND deleted_at IS NULL").bind(parentId).all()).results;
     const childNames = new Map(children.map((child) => [child.id, child.display_name]));
     return configSnapshotPayload(config, childNames);
 }
 
+// A snapshot without the live duty schedule must not charge every participant.
+export async function pauseExportedRotations(env,parentId,tasks){
+    const offset=await timezoneOffsetMinutes(env);
+    const active=new Set((await rotations(env,parentId)).filter(r=>!r.stop_key||r.stop_key>periodKey(r.period,undefined,offset)).map(r=>r.task_id));
+    for(const t of tasks)if(active.has(t.id))t.is_active=0;
+}
 function configGroupSummaryRow(row) {
     return {
         id: row.id,
@@ -2662,15 +2724,13 @@ export async function applyConfigGroupSnapshot(env, parentId, snapshot) {
     await ensureAchievementSchema(env);
     await ensureFeedbackSchema(env);
     await ensureCriticismRemedySchema(env);
-    const openTaskSet = await env.DB.prepare(`SELECT 1 FROM task_submissions s
-JOIN task_sets ts ON ts.id=s.task_set_id
-WHERE ts.parent_id=? AND ts.deleted_at IS NULL AND (s.status='pending' OR (s.status='approved' AND NOT EXISTS (
-  SELECT 1 FROM task_set_settlement_items i WHERE i.submission_id=s.id
-))) LIMIT 1`).bind(parentId).first();
-    if (openTaskSet) throw fail("TASK_SET_IN_PROGRESS", "存在进行中的任务集，暂不能覆盖或清空配置", 409);
     const stats = { categories: 0, tasks: 0, taskSets: 0, rewards: 0, achievements: 0, feedbackTemplates: 0, skippedAssignments: 0 };
     const children = await activeChildrenForSnapshot(env, parentId);
     await env.DB.transaction(async () => {
+        const sets = await env.DB.prepare("SELECT id FROM task_sets WHERE parent_id=? AND deleted_at IS NULL").bind(parentId).all();
+        for (const set of sets.results) {
+            if (await taskSetHasOpenProgress(env, set.id)) throw fail("TASK_SET_IN_PROGRESS", "存在进行中的任务集，暂不能覆盖或清空配置", 409);
+        }
         const now = nowIso();
         await env.DB.prepare("UPDATE tasks SET deleted_at=?, updated_at=? WHERE parent_id=? AND deleted_at IS NULL").bind(now, now, parentId).run();
         await env.DB.prepare("UPDATE task_sets SET deleted_at=?, is_active=0, updated_at=? WHERE parent_id=? AND deleted_at IS NULL").bind(now, now, parentId).run();
@@ -2890,7 +2950,11 @@ async function importConfigInner(env, parentId, input) {
         const exists = title ? await env.DB.prepare("SELECT 1 FROM task_sets WHERE parent_id=? AND title=? AND deleted_at IS NULL").bind(parentId, title).first() : true;
         const taskIds = (item.members || []).map((member) => resolveTask(member.task_ref, member.title, member.period, `任务集“${title}”`));
         if (exists) { stats.taskSets.skipped += 1; continue; }
-        const window = taskSetWindowInput(item, taskIds.map((taskId) => taskRows.find((task) => task.id === taskId)), localDateKey(undefined, await timezoneOffsetMinutes(env)));
+        const members = taskIds.map((taskId) => taskRows.find((task) => task.id === taskId));
+        // Older exports without a cycle may combine daily, weekly and monthly members.
+        const periods = members.map(task => task.period);
+        const inferred = periods.includes("monthly") ? "monthly" : periods.includes("weekly") ? "weekly" : "daily";
+        const window = taskSetWindowInput({ ...item, windowType: item.windowType ?? item.window_type ?? inferred }, members, localDateKey(undefined, await timezoneOffsetMinutes(env)));
         if (window.error) throw fail("IMPORT_CONFIG", `任务集“${title}”：${window.error}`, 400);
         const { settlementMode, windowType, windowStart, windowEnd, windowWeekdays } = window;
         if (taskIds.length < (settlementMode === "window" ? 1 : 2) || new Set(taskIds).size !== taskIds.length) throw fail("IMPORT_CONFIG", `任务集“${title}”：成员数量无效或重复`,400);

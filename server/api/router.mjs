@@ -1,5 +1,6 @@
 import { actorFromRequest, bootstrap, childDailyReviewRequired, fail, logSystemError, timezoneOffsetMinutes, validateNonGetRequest } from "./utils.js";
 import { handleAuthRoutes } from "./routes/auth.js";
+import { deliveryRoute } from "./delivery.js";
 import { handleAdminRoutes } from "./routes/admin.js";
 import { handleParentRoutes } from "./routes/parent.js";
 import { handleChildRoutes } from "./routes/child.js";
@@ -13,7 +14,10 @@ async function route(request, env, ctx) {
     const url = new URL(request.url);
     const path = `/${(url.pathname.replace(/^\/api\/?/, "") || "").replace(/^\/|\/$/g, "")}`;
     const method = request.method;
+    if(path==="/events") return deliveryRoute(path,method,request,env,null);
     const actor = await actorFromRequest(request, env);
+    if(path==="/parent/delivery"||path==="/parent/delivery/summary")
+        return deliveryRoute(path,method,request,env,actor);
     const isDailyReviewAck = path === "/child-daily-review/acknowledge" && method === "PATCH";
     if (actor?.role === "child" && method !== "GET" && method !== "HEAD" && path !== "/auth/logout" && !isDailyReviewAck) {
         if (await childDailyReviewRequired(env, actor.id, await timezoneOffsetMinutes(env)))

@@ -1,50 +1,38 @@
+import { createHash } from "node:crypto";
 import { periodKey, reportWindowRange } from "../../../src/lib/domain.js";
 import { nowIso, ensureColumn, oncePerDb } from "../utils.js";
 
-const REPORT_CONTENT_VERSION = "report-content-v2";
+const REPORT_CONTENT_VERSION = "report-content-v3";
+
+function contentKey(config, ...fields) {
+    const prefix = config.privacyVersion ? `v3:${config.privacyVersion}:` : "v3:";
+    return prefix + createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+}
 
 export function aiConfigHash(config) {
-    const hash = ["sha256", config.baseUrl || "", config.model || "", config.prompt || ""].join("|");
-    const chars = [];
-    let h = 0;
-    for (let i = 0; i < hash.length; i++) {
-        h = ((h << 5) - h) + hash.charCodeAt(i);
-        h |= 0;
-        chars.push((h >>> 0).toString(36).slice(-2));
-    }
-    return chars.slice(0, 8).join("");
+    return contentKey(config, "greeting-v1", config.baseUrl, config.model, config.prompt || "");
 }
 
 export function aiReportConfigHash(config, periodType) {
-    const promptKey = periodType === "monthly" ? "monthlyPrompt" : "reportPrompt";
-    const hash = ["sha256", REPORT_CONTENT_VERSION, config.baseUrl || "", config.model || "", config[promptKey] || ""].join("|");
-    const chars = [];
-    let h = 0;
-    for (let i = 0; i < hash.length; i++) {
-        h = ((h << 5) - h) + hash.charCodeAt(i);
-        h |= 0;
-        chars.push((h >>> 0).toString(36).slice(-2));
-    }
-    return chars.slice(0, 8).join("");
+    const prompt = periodType === "monthly" ? config.monthlyPrompt : config.reportPrompt;
+    return contentKey(config, REPORT_CONTENT_VERSION, periodType, config.baseUrl, config.model, prompt || "");
 }
 
 export function aiImageConfigHash(config) {
-    const hash = ["sha256", config.imageBaseUrl || "", config.imageModel || "", config.imagePrompt || "", config.imageSize || "", config.imageQuality || "", config.imageFormat || "", config.imageN || ""].join("|");
-    const chars = [];
-    let h = 0;
-    for (let i = 0; i < hash.length; i++) {
-        h = ((h << 5) - h) + hash.charCodeAt(i);
-        h |= 0;
-        chars.push((h >>> 0).toString(36).slice(-2));
-    }
-    return chars.slice(0, 8).join("");
+    return contentKey(config, "image", config.imageBaseUrl, config.imageModel, config.imagePrompt, config.imageSize,
+        config.imageQuality, config.imageFormat, config.imageN, config.checklistImagePrompt, config.scheduleImagePrompt);
 }
 
 export async function getParentAiServiceConfig(env, parentId) {
     try {
         await ensureParentAiServiceSettings(env);
-        const row = await env.DB.prepare("SELECT base_url, api_key, model, prompt, report_prompt, monthly_prompt, image_base_url, image_api_key, image_model, image_prompt, image_size, image_quality, image_format, image_n, checklist_image_prompt, schedule_image_prompt, updated_at FROM parent_ai_service_settings WHERE parent_id=?").bind(parentId).first();
+        const row = await env.DB.prepare("SELECT privacy_json, base_url, api_key, model, prompt, report_prompt, monthly_prompt, image_base_url, image_api_key, image_model, image_prompt, image_size, image_quality, image_format, image_n, checklist_image_prompt, schedule_image_prompt, updated_at FROM parent_ai_service_settings WHERE parent_id=?").bind(parentId).first();
+        const privacy = JSON.parse(row?.privacy_json || "{}");
         return {
+            parentId,
+            privacyVersion: privacy.version || "",
+            nickname: privacy.nickname || "",
+            hideFreeText: !!privacy.hideFreeText,
             baseUrl: row?.base_url || "",
             apiKey: row?.api_key || "",
             model: row?.model || "",
@@ -87,10 +75,10 @@ export async function loadAiGreetingSnapshot(env, child, offset) {
         .first();
     if (cached?.greeting)
         return { greeting: greetingLimit(cached.greeting), aiRefreshPending: false };
-    const stale = await env.DB.prepare("SELECT greeting FROM ai_child_greetings WHERE child_id=? ORDER BY generated_at DESC LIMIT 1")
-        .bind(child.id)
+    const stale = await env.DB.prepare("SELECT greeting, previous_week_key FROM ai_child_greetings WHERE child_id=? AND (?='' OR config_hash LIKE ?) ORDER BY generated_at DESC, rowid DESC LIMIT 1")
+        .bind(child.id, config.privacyVersion, `v3:${config.privacyVersion}:%`)
         .first();
-    return { greeting: greetingLimit(stale?.greeting), aiRefreshPending: true };
+    return { greeting: greetingLimit(stale?.greeting), greetingDate: stale?.previous_week_key, aiRefreshPending: true };
 }
 
 async function ensureParentAiServiceSettingsNow(env) {
@@ -112,6 +100,7 @@ async function ensureParentAiServiceSettingsNow(env) {
   image_n INTEGER NOT NULL DEFAULT 1,
   updated_at TEXT NOT NULL DEFAULT ''
 )`).run();
+    await ensureColumn(env, "parent_ai_service_settings", "privacy_json", "privacy_json TEXT NOT NULL DEFAULT '{}'");
     await ensureColumn(env, "parent_ai_service_settings", "report_prompt", "report_prompt TEXT NOT NULL DEFAULT ''");
     await ensureColumn(env, "parent_ai_service_settings", "monthly_prompt", "monthly_prompt TEXT NOT NULL DEFAULT ''");
     await ensureColumn(env, "parent_ai_service_settings", "image_base_url", "image_base_url TEXT NOT NULL DEFAULT ''");

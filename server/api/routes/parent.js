@@ -1,10 +1,40 @@
+import { textTargets, retireTextJobs, refreshPlan, enqueueRefresh, ensureAiGenerationQueue } from "../ai/queue.js";
 import { AiProviderError } from "../ai/providers.js";
+import { drafts } from "../drafts.js";
+import { leaveRoute } from "../leave.js";
+import { rotations,rotationRoute,onDuty } from "../rotation.js";
 import { submissionDeadlineText } from "../../../src/lib/domain.js";
 import { pendingTaskSetDecisions } from "../utils.js";
-import { normalizeTaskConfig, normalizeFeedbackConfig, normalizeRewardConfig, taskSetWindowInput } from "../utils.js";
+import { ensureTrial } from "../trial.js";
+import { ensureRedemptionAmountSchema, normalizeTaskConfig, normalizeFeedbackConfig, normalizeRewardConfig, taskSetWindowInput } from "../utils.js";
 import { redemptionChargedPoints, reverseRequiredPenalty } from "../utils.js";
 import { DEFAULT_TIMEZONE_OFFSET_MINUTES, localDateKey, normalizeWeekdays, normalizeTaskSubmissionDeadline, isWeekdayAllowed, prerequisitePeriodKey, signedPoints, nextPeriodReset, reportWindowRange, periodKey } from "../../../src/lib/domain.js";
-import { ok, fail, body, id, nowIso, requireRole, validateInput, INPUT_RULES, validateEnum, weekdayJson, replaceAssignees, validateChildIds, validateTaskIds, validateCategoryOwnership, usernameExists, hashPassword, verifyPassword, timezoneOffsetMinutes, timezoneLabel, settingNumber, localTimeText, escapeHtml, childUsageForPeriod, childUsageCountsForPeriods, childLatestTaskStatuses, rewardLockedByAchievement, unmetRewardPrerequisites, balance, balancesForChildren, recalcAchievements, notify, rewardPrerequisites, replaceRewardPrerequisites, replaceRewardAchievementRequirement, deleteAchievementWithExclusiveReward, listWithAssignees, normalizeAchievementInput, validateHttpsUrl, ensureRewardOnceSchema, ensureParentDelegatesSchema, actorAudit, ensureCriticismRemedySchema, settleExpiredCriticismFreezes, ensureRequiredTaskSchema, ensureChildScheduleSchema, schedulePlanHtmlToText, normalizeCompletionStandards, ensureTaskSetSchema, listTaskSets, resolveTaskSetSettlement, taskSetEligibleChildIds, taskSetHasOpenProgress, taskSetWindowLocked, settleTaskSetIfReady, settleTaskSetWindows, REPORT_CONTENT_SECTION_KEYS, getParentReportContentSettings, saveParentReportContentSettings } from "../utils.js";
+
+async function containsRotation(env,parent,ids){
+    const zone=await timezoneOffsetMinutes(env);
+    return (await rotations(env,parent)).some(r=>ids.includes(r.task_id)&&(!r.stop_key||r.stop_key>periodKey(r.period,undefined,zone)));
+}
+async function createOneTask(env,a,input){
+    const title = String(input.title || "").trim();
+    const err = validateInput(title, INPUT_RULES.title, "标题") || validateInput(input.points, INPUT_RULES.points, "积分") || validateInput(input.limitCount, INPUT_RULES.limitCount, "次数限制")
+        || validateEnum(input.period || "daily", ["daily", "weekly", "monthly", "once"], "周期")
+        || validateEnum(input.iconType || "emoji", ["emoji", "gallery_image"], "图标类型");
+    if (err) return fail("BAD_REQUEST", err, 400);
+    await validateCategoryOwnership(env, a.id, input.categoryId);
+    await ensureRequiredTaskSchema(env);
+    const taskId = id();
+    const { period, limitCount, isRequired, requiredCount, requiredPenaltyPoints, requiredRemedyEnabled, requiredRemedyCondition, requiredRemedyPoints, requiredRemedyDeadlineHours, gradingMode, completionStandards: standards, submissionDeadline } = normalizeTaskConfig(input);
+    const requiredRemedy = { enabled: requiredRemedyEnabled, condition: requiredRemedyCondition, points: requiredRemedyPoints, deadlineHours: requiredRemedyDeadlineHours };
+    const grading = { gradingMode, standards };
+    const deadline = { value: JSON.stringify(submissionDeadline) };
+    await validateChildIds(env, a.id, input.childIds || []);
+    await env.DB.prepare("INSERT INTO tasks (id, parent_id, category_id, title, description, period, point_type, points, icon_type, icon_value, limit_count, enabled_weekdays, is_active, is_required, required_count, required_penalty_points, required_remedy_enabled, required_remedy_condition, required_remedy_points, required_remedy_deadline_hours, grading_mode, completion_standards_json, submission_deadline_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(taskId, a.id, input.categoryId, title, input.description || "", period, "earn", Number(input.points || 0), input.iconType || "emoji", input.iconValue || "✅", limitCount, weekdayJson(input.enabledWeekdays || input.enabled_weekdays), input.isActive === false ? 0 : 1, isRequired, requiredCount, requiredPenaltyPoints, requiredRemedy.enabled, requiredRemedy.condition, requiredRemedy.points, requiredRemedy.deadlineHours, grading.gradingMode, JSON.stringify(grading.standards), deadline.value)
+        .run();
+    await replaceAssignees(env, a.id, "task_assignees", "task_id", taskId, input.childIds || []);
+    return ok(true);
+}
+import { ok, fail, body, id, nowIso, requireRole, validateInput, INPUT_RULES, validateEnum, weekdayJson, replaceAssignees, validateChildIds, validateTaskIds, validateCategoryOwnership, usernameExists, hashPassword, verifyPassword, timezoneOffsetMinutes, timezoneLabel, settingNumber, localTimeText, escapeHtml, childUsageForPeriod, childUsageCountsForPeriods, childLatestTaskStatuses, rewardLockedByAchievement, balance, balancesForChildren, recalcAchievements, notify, rewardPrerequisites, replaceRewardPrerequisites, replaceRewardAchievementRequirement, deleteAchievementWithExclusiveReward, listWithAssignees, normalizeAchievementInput, validateHttpsUrl, ensureRewardOnceSchema, ensureParentDelegatesSchema, actorAudit, ensureCriticismRemedySchema, settleExpiredCriticismFreezes, ensureRequiredTaskSchema, ensureChildScheduleSchema, schedulePlanHtmlToText, normalizeCompletionStandards, ensureTaskSetSchema, listTaskSets, resolveTaskSetSettlement, taskSetEligibleChildIds, taskSetHasOpenProgress, taskSetWindowLocked, settleTaskSetIfReady, settleTaskSetWindows, REPORT_CONTENT_SECTION_KEYS, getParentReportContentSettings, saveParentReportContentSettings } from "../utils.js";
 import { generateParentAiGreeting, getParentAiServiceConfig, generateReportCommentary, previousCompletedReportRange, collectReportComparison, aiConfigHash, aiReportConfigHash, ensureAiReportCommentaries, listModels, enqueueCartoonReportJob, loadCartoonReportJob, publicCartoonJob, processCartoonReportJobs, enqueuePrintChecklistImageJob, loadPrintChecklistImageJob, publicPrintChecklistJob, processPrintChecklistImageJobs, enqueueScheduleImageJob, loadScheduleImageJob, publicScheduleImageJob, processScheduleImageJobs } from "../ai/index.js";
 
 const PRINT_A4_STYLE = '@page{size:A4;margin:12mm}*{box-sizing:border-box}body{font-family:"Microsoft YaHei",Arial,sans-serif;margin:32px;color:#1f2933;line-height:1.5}button{margin-bottom:16px}h1{margin:0 0 8px}h2{margin-top:24px;border-bottom:2px solid #111;padding-bottom:6px}table{width:100%;border-collapse:collapse;margin-top:12px;page-break-inside:auto}th,td{border:1px solid #999;padding:7px;text-align:left;vertical-align:top}th{background:#f0f0f0}tr{break-inside:avoid}.print-card-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px}.print-task-card{border:1px solid #a7b0c0;border-radius:6px;padding:8px;background:#f8fafc;break-inside:avoid;page-break-inside:avoid}.print-task-card strong{display:block}.print-task-card small{display:block;color:#64748b}.print-plan{border:1px solid #cbd5e1;border-radius:6px;padding:8px;min-height:36px;background:#fff}.print-plan :first-child{margin-top:0}.print-plan :last-child{margin-bottom:0}.schedule-print-slot{break-inside:avoid;page-break-inside:avoid;margin-top:14px}.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:18px 0}.summary div{border:1px solid #999;padding:10px}.summary strong{display:block;font-size:24px}.attention{background:#fff7ed;border-left:4px solid #f97316;padding:12px 16px;margin:18px 0}.ai-commentary{background:#f0f4ff;border-left:4px solid #6366f1;padding:16px 20px;margin:18px 0;border-radius:4px}.ai-commentary h2{margin:0 0 8px;border:none;padding:0}.ai-commentary p{margin:4px 0;line-height:1.8;white-space:pre-line}.ai-commentary .note{font-size:12px;color:#888;margin-top:8px}@media print{button{display:none}body{margin:0}.summary{grid-template-columns:repeat(3,1fr)}table,.print-task-card,.schedule-print-slot{break-inside:avoid;page-break-inside:avoid}}';
@@ -42,7 +72,7 @@ function completionStandards(row) {
 
 export async function handleParentRoutes(path, method, request, env, actor, url, ctx) {
     const run = () => handleParentRoutesInner(path, method, request, env, actor, url, ctx);
-    if (!["GET", "HEAD"].includes(method) && /^\/(tasks|task-sets|task-set-settlements|task-submissions|rewards|reward-redemptions|achievements|feedback-templates)(\/|$)|^\/children\/[^\/]+\/feedback-events/.test(path)) {
+    if (!["GET", "HEAD"].includes(method) && (["/parent/starter", "/parent/ai-service", "/parent/ai-service/refresh", "/parent/ai-service/preview/cache"].includes(path) || /^\/(tasks|task-categories|task-sets|task-set-settlements|task-submissions|rewards|reward-redemptions|achievements|feedback-templates)(\/|$)|^\/children\/[^\/]+\/feedback-events/.test(path))) {
         try {
             return await env.DB.transaction(async () => {
                 const result = await run();
@@ -62,6 +92,82 @@ export async function handleParentRoutes(path, method, request, env, actor, url,
     }
 }
 async function handleParentRoutesInner(path, method, request, env, actor, url, ctx) {
+    if(path==="/tasks/leave" && method==="POST"){
+        const a=requireRole(actor,["parent","parent_delegate"]);
+        await ensureTaskSetSchema(env);
+        return leaveRoute(env,a.id,await body(request));
+    }
+    const help = path.match(/^\/tasks\/help\/([^/]+)$/);
+    if (help && method === "PATCH") {
+        const a = requireRole(actor, ["parent","parent_delegate"]);
+        await ensureTrial(env);
+        const row = await env.DB.prepare(`SELECT h.child_id,h.acknowledged_at,t.title FROM task_help h
+            JOIN tasks t ON t.id=h.task_id AND t.parent_id=h.parent_id
+            JOIN children c ON c.id=h.child_id AND c.parent_id=h.parent_id AND c.deleted_at IS NULL
+            WHERE h.parent_id=? AND h.id=?`).bind(a.id,help[1]).first();
+        if (!row) return fail("NOT_FOUND","求助已失效",404);
+        if (row.acknowledged_at) return ok(true);
+        await env.DB.prepare("UPDATE task_help SET acknowledged_at=? WHERE parent_id=? AND id=?").bind(nowIso(),a.id,help[1]).run();
+        await env.DB.prepare("UPDATE notifications SET read_at=? WHERE recipient_type='user' AND recipient_id=? AND related_type='task_help' AND related_id=? AND read_at IS NULL")
+            .bind(nowIso(),a.id,help[1]).run();
+        const audit = actorAudit(a);
+        await notify(env,{recipientType:"child",recipientId:row.child_id,actorType:"user",actorId:audit.id,actorLabel:audit.label,
+            title:"家长已收到",body:"已收到「"+row.title+"」的求助",eventType:"help_received"});
+        return ok(true);
+    }
+    if (path === "/tasks/family-goal" && method === "POST") {
+        const a = requireRole(actor, ["parent","parent_delegate"]);
+        const input = await body(request);
+        await ensureTrial(env);
+        if (input?.taskId === null) {
+            await env.DB.prepare("DELETE FROM family_goals WHERE parent_id=?").bind(a.id).run();
+            return ok(true);
+        }
+        if (typeof input?.taskId!=="string" || !Number.isInteger(input.days) || input.days<1 || input.days>7)
+            return fail("INVALID_GOAL","请选择任务及 1–7 天的目标");
+        const task = await env.DB.prepare(`SELECT t.id FROM tasks t JOIN task_assignees ta ON ta.task_id=t.id
+            JOIN children c ON c.id=ta.child_id AND c.parent_id=t.parent_id AND c.status='active' AND c.deleted_at IS NULL
+            WHERE t.parent_id=? AND t.id=? AND t.deleted_at IS NULL AND t.is_active=1`).bind(a.id,input.taskId).first();
+        if (!task) return fail("NOT_FOUND","请选择已分配的有效任务",404);
+        await env.DB.prepare("INSERT INTO family_goals(parent_id,task_id,days) VALUES(?,?,?) ON CONFLICT(parent_id) DO UPDATE SET task_id=excluded.task_id,days=excluded.days")
+            .bind(a.id,task.id,input.days).run();
+        return ok(true);
+    }
+    if (path === "/tasks/daily-exemptions" && method === "POST") {
+        const a = requireRole(actor, ["parent","parent_delegate"]);
+        const input = await body(request);
+        if (typeof input?.childId !== "string") return fail("INVALID_CHILD","请选择孩子");
+        await Promise.all([ensureRequiredTaskSchema(env),ensureTaskSetSchema(env)]);
+        const offset = await timezoneOffsetMinutes(env), at = nowIso();
+        const date = periodKey("daily",at,offset);
+        const dutyRules=await rotations(env,a.id);
+        const rows = (await env.DB.prepare(`SELECT t.id,t.title,t.enabled_weekdays,t.required_count,t.required_penalty_points,
+            s.title setTitle,p.id existing FROM tasks t JOIN task_assignees ta ON ta.task_id=t.id
+            JOIN children c ON c.id=ta.child_id AND c.parent_id=t.parent_id
+            LEFT JOIN task_set_members m ON m.task_id=t.id
+            LEFT JOIN task_sets s ON s.id=m.task_set_id AND s.parent_id=t.parent_id AND s.is_active=1 AND s.deleted_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM task_set_members other
+                    WHERE other.task_set_id=s.id AND NOT EXISTS (
+                        SELECT 1 FROM tasks member JOIN task_assignees assigned ON assigned.task_id=member.id
+                        WHERE member.id=other.task_id AND member.parent_id=t.parent_id AND assigned.child_id=c.id
+                        AND member.is_active=1 AND member.deleted_at IS NULL))
+            LEFT JOIN task_required_penalties p ON p.task_id=t.id AND p.child_id=c.id AND p.parent_id=t.parent_id AND p.period_key=?
+            WHERE t.parent_id=? AND c.id=? AND c.status='active' AND c.deleted_at IS NULL AND t.is_required=1
+            AND t.period='daily' AND t.required_count>0 AND t.is_active=1 AND t.deleted_at IS NULL ORDER BY t.id`)
+            .bind(date,a.id,input.childId).all()).results.filter(t=>isWeekdayAllowed(t.enabled_weekdays,at,offset)
+                && onDuty(dutyRules,{...t,period:"daily"},input.childId,date));
+        const preview = {childId:input.childId,date,rows};
+        if (!rows.length) return fail("NOT_FOUND","今天没有适用的每日必做任务",404);
+        if (input.preview===undefined) return ok(preview);
+        if (JSON.stringify(input.preview)!==JSON.stringify(preview)) return fail("STALE","日期或任务已变化，请重新预览",409);
+        for (const task of rows) {
+            if (task.existing) continue;
+            await env.DB.prepare(`INSERT INTO task_required_penalties
+                (id,task_id,child_id,parent_id,period_key,required_count,actual_count,penalty_points,created_at)
+                VALUES (?,?,?,?,?,?,0,0,?)`).bind(id(),task.id,input.childId,a.id,date,task.required_count,at).run();
+        }
+        return ok(true);
+    }
     if (path === "/parent/report-settings" && method === "GET") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);
         return ok(await getParentReportContentSettings(env, a.id));
@@ -183,6 +289,7 @@ async function handleParentRoutesInner(path, method, request, env, actor, url, c
         const a = requireRole(actor, ["parent", "parent_delegate"]);
         const config = await getParentAiServiceConfig(env, a.id);
         return ok({
+            nickname: config.nickname, hideFreeText: config.hideFreeText,
             baseUrl: config.baseUrl,
             model: config.model,
             prompt: config.prompt,
@@ -206,6 +313,10 @@ async function handleParentRoutesInner(path, method, request, env, actor, url, c
         const a = requireRole(actor, ["parent", "parent_delegate"]);
         const input = await body(request);
         const current = await getParentAiServiceConfig(env, a.id);
+        const nickname = input.nickname === undefined ? current.nickname : input.nickname;
+        const hideFreeText = input.hideFreeText === undefined ? current.hideFreeText : input.hideFreeText;
+        if (typeof nickname !== "string" || nickname.length > 32 || typeof hideFreeText !== "boolean")
+            return fail("BAD_REQUEST", "请检查 AI 昵称和隐私设置");
         const nextBaseUrl = input.baseUrl !== undefined ? String(input.baseUrl).trim().replace(/\/+$/, "") : current.baseUrl;
         const nextModel = input.model !== undefined ? String(input.model).trim() : current.model;
         const nextPrompt = input.prompt !== undefined ? String(input.prompt).trim() : current.prompt;
@@ -243,7 +354,50 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(parent_id) DO UPDATE SET base_url=excluded.base_url, api_key=excluded.api_key, model=excluded.model, prompt=excluded.prompt, report_prompt=excluded.report_prompt, monthly_prompt=excluded.monthly_prompt, image_base_url=excluded.image_base_url, image_api_key=excluded.image_api_key, image_model=excluded.image_model, image_prompt=excluded.image_prompt, checklist_image_prompt=excluded.checklist_image_prompt, schedule_image_prompt=excluded.schedule_image_prompt, image_size=excluded.image_size, image_quality=excluded.image_quality, image_format=excluded.image_format, image_n=excluded.image_n, updated_at=excluded.updated_at`)
             .bind(a.id, nextBaseUrl, nextApiKey, nextModel, nextPrompt, nextReportPrompt, nextMonthlyPrompt, nextImageBaseUrl, nextImageApiKey, nextImageModel, nextImagePrompt, nextChecklistImagePrompt, nextScheduleImagePrompt, nextImageSize, nextImageQuality, nextImageFormat, nextImageN, updatedAt)
             .run();
-        return ok({ baseUrl: nextBaseUrl, model: nextModel, prompt: nextPrompt, reportPrompt: nextReportPrompt, monthlyPrompt: nextMonthlyPrompt, imageBaseUrl: nextImageBaseUrl, imageModel: nextImageModel, imagePrompt: nextImagePrompt, checklistImagePrompt: nextChecklistImagePrompt, scheduleImagePrompt: nextScheduleImagePrompt, imageSize: nextImageSize, imageQuality: nextImageQuality, imageFormat: nextImageFormat, imageN: nextImageN, hasKey: !!nextApiKey, hasImageKey: !!nextImageApiKey, updatedAt });
+        const offset = await timezoneOffsetMinutes(env);
+        if (nickname.trim() !== current.nickname || hideFreeText !== current.hideFreeText) {
+            const privacy = { nickname:nickname.trim(), hideFreeText, version:id() };
+            await env.DB.prepare("UPDATE parent_ai_service_settings SET privacy_json=? WHERE parent_id=?")
+                .bind(JSON.stringify(privacy),a.id).run();
+            // Revoke in-flight workers before they can publish a result under the old policy.
+            for (const table of ["ai_generation_queue","ai_cartoon_report_jobs","ai_print_checklist_image_jobs","ai_schedule_image_jobs"]) {
+                await env.DB.prepare(`UPDATE ${table} SET status='pending',lease_token=NULL,locked_until=NULL WHERE parent_id=? AND status='processing'`).bind(a.id).run();
+            }
+        }
+        const previous = textTargets(current,offset,updatedAt);
+        const saved = await getParentAiServiceConfig(env,a.id);
+        const changed = textTargets(saved,offset,updatedAt).filter((t,i) => t.version !== previous[i].version);
+        for (const target of changed) await retireTextJobs(env,a.id,target);
+        const refresh = nextApiKey ? await refreshPlan(env,a.id,changed) : [];
+        return ok({ refresh, nickname:saved.nickname, hideFreeText:saved.hideFreeText, baseUrl: nextBaseUrl, model: nextModel, prompt: nextPrompt, reportPrompt: nextReportPrompt, monthlyPrompt: nextMonthlyPrompt, imageBaseUrl: nextImageBaseUrl, imageModel: nextImageModel, imagePrompt: nextImagePrompt, checklistImagePrompt: nextChecklistImagePrompt, scheduleImagePrompt: nextScheduleImagePrompt, imageSize: nextImageSize, imageQuality: nextImageQuality, imageFormat: nextImageFormat, imageN: nextImageN, hasKey: !!nextApiKey, hasImageKey: !!nextImageApiKey, updatedAt });
+    }
+    if (path === "/parent/ai-service/refresh" && method === "GET") {
+        const a = requireRole(actor, ["parent", "parent_delegate"]);
+        await ensureAiGenerationQueue(env);
+        const offset = await timezoneOffsetMinutes(env);
+        const [day, week, month] = textTargets({},offset);
+        const rows = await env.DB.prepare(`SELECT q.status, COUNT(*) n FROM ai_generation_queue q
+            JOIN children c ON c.id=q.child_id AND c.parent_id=q.parent_id
+            WHERE q.parent_id=? AND c.ai_enabled=1 AND c.status='active' AND c.deleted_at IS NULL
+            AND COALESCE(q.error_code,'') <> 'superseded'
+            AND ((q.type='greeting' AND q.period_key=?) OR (q.type='report_weekly' AND q.period_key=?)
+              OR (q.type='report_monthly' AND q.period_key=?))
+            GROUP BY q.status`).bind(a.id,day.period,week.period,month.period).all();
+        return ok(Object.fromEntries(rows.results.map(row => [row.status, row.n])));
+    }
+    if (path === "/parent/ai-service/refresh" && method === "POST") {
+        const a = requireRole(actor, ["parent", "parent_delegate"]);
+        const { refresh } = await body(request);
+        if (!Array.isArray(refresh) || !refresh.length || refresh.length > 3 || refresh.some(t => !Array.isArray(t?.children)))
+            return fail("BAD_REQUEST","无效的刷新范围",400);
+        const config = await getParentAiServiceConfig(env,a.id);
+        const targets = textTargets(config,await timezoneOffsetMinutes(env)).filter(t => refresh.some(r => r.type === t.type));
+        if (!config.apiKey || targets.length !== refresh.length || targets.some((t,i) => t.version !== refresh[i].version || t.period !== refresh[i].period))
+            return fail("REFRESH_CHANGED","配置或周期已变化，请重新检查刷新范围",409);
+        const remaining = await refreshPlan(env,a.id,targets);
+        if (remaining.some(t => t.children.some(id => !refresh.find(r => r.type === t.type).children.includes(id))))
+            return ok({ refresh: remaining, queued: 0 });
+        return ok({ queued: await enqueueRefresh(env,a.id,remaining) });
     }
     if (path === "/parent/ai-service/models" && method === "POST") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);
@@ -287,6 +441,7 @@ ON CONFLICT(parent_id) DO UPDATE SET base_url=excluded.base_url, api_key=exclude
         if (!config.baseUrl || !config.apiKey || !config.model || !config.prompt)
             return fail("BAD_REQUEST", "请先完整保存 AI 服务配置", 400);
         const offset = await timezoneOffsetMinutes(env);
+        const target = textTargets(config,offset)[["greeting","weeklyReport","monthlyReport"].indexOf(type)];
         let text = "";
         if (type === "greeting") {
             text = await generateParentAiGreeting(env, child, offset, true, { cache: false, ai: { throwOnError: true } });
@@ -296,7 +451,7 @@ ON CONFLICT(parent_id) DO UPDATE SET base_url=excluded.base_url, api_key=exclude
             text = await generateReportCommentary(env, child, period, range.label, offset, true, { cache: false, range, ai: { throwOnError: true } });
         }
         if (!text) return fail("AI_EMPTY_RESPONSE", "AI response did not include text", 502);
-        return ok({ text });
+        return ok({ text, target: { ...target, childId: child.id } });
     }
     if (path === "/parent/ai-service/preview/cache" && method === "POST") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);
@@ -319,6 +474,10 @@ ON CONFLICT(parent_id) DO UPDATE SET base_url=excluded.base_url, api_key=exclude
             return fail("BAD_REQUEST", "请先完整保存 AI 服务配置", 400);
         const offset = await timezoneOffsetMinutes(env);
         const now = nowIso();
+        const target = textTargets(config,offset,now)[["greeting","weeklyReport","monthlyReport"].indexOf(type)];
+        if (input.target?.childId !== child.id || input.target?.version !== target.version || input.target?.period !== target.period || input.target?.type !== target.type)
+            return fail("PREVIEW_EXPIRED","配置或周期已变化，请重新预览",409);
+        await retireTextJobs(env,a.id,target,child.id);
         if (type === "greeting") {
             const hash = aiConfigHash(config);
             const dayKey = periodKey("daily", now, offset);
@@ -375,6 +534,46 @@ ON CONFLICT(parent_id) DO UPDATE SET base_url=excluded.base_url, api_key=exclude
         if (!job)
             return fail("NOT_FOUND", "卡通报告任务不存在", 404);
         return ok(publicCartoonJob(job));
+    }
+    if (path === "/parent/starter" && method === "POST") {
+        const a = requireRole(actor, ["parent", "parent_delegate"]);
+        const {username,displayName,password,token,childId:existing,scene="放学后",
+            names=["整理书包","阅读","选一次家庭游戏"],scores=[3,5,8]}=await body(request);
+        if(typeof token!=="string" || !/^[a-f0-9]{32}$/.test(token)
+            || !["放学后","起床","阅读","家务"].includes(scene)
+            || !Array.isArray(names)||names.length!==3||names.some(n=>typeof n!=="string"||!n.trim()||n.length>100)
+            || names[0].trim()===names[1].trim()
+            || !Array.isArray(scores)||scores.length!==3||scores.some(n=>!Number.isInteger(n)||n<0||n>999999))
+            return fail("BAD_REQUEST","请检查场景、不同的任务名和积分");
+        const childId=existing??`starter-${a.id}-${token}`;
+        const reward=`starter-reward-${a.id}-${token}`;
+        if(typeof childId!=="string" || !childId.trim())return fail("BAD_REQUEST","请选择孩子");
+        if(await env.DB.prepare("SELECT 1 FROM rewards WHERE parent_id=? AND id=?").bind(a.id,reward).first())return ok(true);
+        if(existing!=null){
+            await validateChildIds(env,a.id,[childId]);
+            if(await env.DB.prepare("SELECT 1 FROM tasks t JOIN task_assignees ta ON ta.task_id=t.id WHERE t.parent_id=? AND ta.child_id=? AND t.deleted_at IS NULL AND t.title IN (?,?)").bind(a.id,childId,names[0].trim(),names[1].trim()).first())
+                return fail("CONFLICT","孩子已有同名任务，请调整名称",409);
+        }else{
+            if (![username,displayName,password].every(s=>typeof s==="string"&&s.trim()&&s.length<=128))
+                return fail("BAD_REQUEST","请填写孩子账号、显示名和密码");
+            if(await env.DB.prepare("SELECT 1 FROM children WHERE parent_id=? AND deleted_at IS NULL").bind(a.id).first())
+                return fail("CONFLICT","家庭已有孩子，请刷新后追加",409);
+            if(await usernameExists(env,username.trim()))return fail("USERNAME_EXISTS","账号已存在",409);
+            await env.DB.prepare("INSERT INTO children(id,parent_id,username,password_hash,display_name,ai_enabled) VALUES(?,?,?,?,?,0)")
+                .bind(childId,a.id,username.trim(),await hashPassword(password),displayName.trim()).run();
+        }
+        const prior=await env.DB.prepare("SELECT id FROM task_categories WHERE owner_id=? AND name=?").bind(a.id,scene).first();
+        const categoryId=prior?.id||id();
+        if(!prior)await env.DB.prepare("INSERT INTO task_categories(id,owner_id,name) VALUES(?,?,?)").bind(categoryId,a.id,scene).run();
+        for(const i of [0,1]){
+            const result=await createOneTask(env,a,{title:names[i],points:scores[i],limitCount:1,categoryId,childIds:[childId]});
+            if(!result.ok)return result;
+        }
+        const {title,costPoints}=normalizeRewardConfig({title:names[2],costPoints:scores[2]});
+        await env.DB.prepare("INSERT INTO rewards(id,parent_id,title,cost_points,limit_period,limit_count,redeem_weekdays) VALUES(?,?,?,?,'daily',1,?)")
+            .bind(reward,a.id,title,costPoints,weekdayJson()).run();
+        await env.DB.prepare("INSERT INTO reward_assignees(reward_id,child_id) VALUES(?,?)").bind(reward,childId).run();
+        return ok(true);
     }
     if (path === "/children") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);
@@ -490,6 +689,8 @@ ORDER BY r.cost_points, r.created_at DESC`).bind(child.id, a.id).all(),
         ]);
         const taskSets = (await listTaskSets(env, a.id)).filter((set) => Number(set.is_active) !== 0 && set.eligibleChildIds.includes(child.id));
         const table = (headers, rows) => `<table><thead><tr>${headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+        const roster=await rotations(env,a.id),zone=await timezoneOffsetMinutes(env);
+        tasks.results=tasks.results.filter(t=>onDuty(roster,t,child.id,periodKey(t.period,undefined,zone)));
         const taskRule = (item) => {
             const grading = item.grading_mode === "completion"
                 ? completionStandards(item).map((rule) => `${rule.label}${rule.points}分`).join("；")
@@ -504,7 +705,7 @@ ORDER BY r.cost_points, r.created_at DESC`).bind(child.id, a.id).all(),
             item.required_achievement ? `所需成就：${item.required_achievement}` : "",
         ].filter(Boolean).join("；");
         const decisions = await pendingTaskSetDecisions(env,a.id);
-        const setRows = taskSets.map((set) => [set.title, set.members.map((member) => member.title).join("、"), `${set.minPoints}${set.maxPoints !== set.minPoints ? `-${set.maxPoints}` : ""}分`, set.settlementMode === "window" ? `时间窗结束统一结算；${set.windowType === "custom" ? set.windowStart + " 至 " + set.windowEnd : set.windowType === "weekly" ? "自然周" : "自然月"}；${weekdaysText(set.windowWeekdays)}；未达成由家长决定补发或作废${decisions.some((item) => item.task_set_id === set.id && item.child_id === child.id) ? "；有待决定周期" : ""}` : "各成员审核通过后逐轮统一计分", set.description || ""]);
+        const setRows = taskSets.map((set) => [set.title, set.members.map((member) => member.title).join("、"), `${set.minPoints}${set.maxPoints !== set.minPoints ? `-${set.maxPoints}` : ""}分`, set.settlementMode === "window" ? `时间窗结束统一结算；${set.windowType === "custom" ? set.windowStart + " 至 " + set.windowEnd : set.windowType === "daily" ? "自然日" : set.windowType === "weekly" ? "自然周" : "自然月"}；${weekdaysText(set.windowWeekdays)}；未达成由家长决定补发或作废${decisions.some((item) => item.task_set_id === set.id && item.child_id === child.id) ? "；有待决定周期" : ""}` : "各成员审核通过后逐轮统一计分", set.description || ""]);
         const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(child.display_name)} 打印清单</title><style>${PRINT_A4_STYLE}</style></head><body><button onclick="window.print()">打印</button><h1>${escapeHtml(child.display_name)} 当前规则清单</h1><p>仅展示当前启用内容；导出时间：${escapeHtml(localTimeText(nowIso(), await timezoneOffsetMinutes(env)))}</p>${setRows.length ? `<h2>任务集</h2>${table(["任务集","子任务","积分范围","结算与窗口","说明"], setRows)}` : ""}<h2>任务目标</h2>${table(["任务","分类","规则与积分","可做星期","说明"], tasks.results.map((item) => [item.title, item.category_name || "未分类", taskRule(item), weekdaysText(item.enabled_weekdays), item.description || ""]))}<h2>可兑换奖励</h2>${table(["奖励","所需积分","兑换规则","核销星期","说明"], rewards.results.map((item) => [item.title, item.cost_points, rewardRule(item), weekdaysText(item.redeem_weekdays), item.description || ""]))}<h2>行为约定</h2>${table(["类型","条款","积分","补救规则","说明"], feedbackTemplates.results.map((item) => [item.kind === "praise" ? "表扬" : "批评", item.title, `${item.kind === "praise" ? "+" : "-"}${Math.abs(Number(item.points || 0))}`, item.kind === "criticism" && item.is_remediable ? `${item.remedy_condition || "按要求补救"}；可挽回${item.remedy_points || 0}分；限时${item.remedy_deadline_hours || 24}小时` : "无", item.description || ""]))}</body></html>`;
         const visibleHtml = [
             [reportSections.checklist.taskSets, /<h2>任务集<\/h2><table>[\s\S]*?<\/table>/],
@@ -573,6 +774,9 @@ LEFT JOIN task_categories tc ON tc.id=t.category_id
 WHERE csi.slot_id IN (${placeholders}) AND csi.child_id=?
 ORDER BY csi.sort_order, csi.created_at`).bind(...slotIds, child.id).all()).results;
         }
+        const roster=await rotations(env,a.id),zone=await timezoneOffsetMinutes(env);
+        const visible=t=>onDuty(roster,{id:t.task_id||t.id,period:t.period},child.id,periodKey(t.period,undefined,zone));
+        items=items.filter(visible);
         const scheduledTaskIds = new Set(items.map((item) => item.task_id));
         const unscheduled = (await env.DB.prepare(`SELECT t.id, t.title, t.points, t.period, t.limit_count, t.description, tc.name category_name
 FROM tasks t
@@ -580,7 +784,7 @@ JOIN task_assignees ta ON ta.task_id=t.id
 LEFT JOIN task_categories tc ON tc.id=t.category_id
 WHERE ta.child_id=? AND t.parent_id=? AND t.deleted_at IS NULL AND t.is_active=1
 ORDER BY tc.name, t.created_at DESC`).bind(child.id, a.id).all()).results
-            .filter((t) => !scheduledTaskIds.has(t.id));
+            .filter((t) => visible(t)&&!scheduledTaskIds.has(t.id));
         const offset = await timezoneOffsetMinutes(env);
         const fmtTime = (m) => {
             const h = Math.floor(m / 60);
@@ -690,17 +894,29 @@ WHERE csi.child_id=? ORDER BY csi.sort_order, csi.created_at`).bind(child.id).al
                 if (config.baseUrl && config.apiKey && config.model) {
                     await ensureAiReportCommentaries(env);
                     const hash = aiReportConfigHash(config, period);
-                    const cached = await env.DB.prepare("SELECT commentary FROM ai_report_commentaries WHERE child_id=? AND period_key=? AND period_type=? AND config_hash=?")
-                        .bind(child.id, periodKey, period, hash)
-                        .first();
-                    if (cached?.commentary)
-                        commentary = cached.commentary;
+                    const cached = await env.DB.prepare(`SELECT commentary,config_hash FROM ai_report_commentaries
+                        WHERE parent_id=? AND child_id=? AND period_key=? AND period_type=?
+                        ORDER BY (config_hash=?) DESC,generated_at DESC,rowid DESC LIMIT 1`)
+                        .bind(a.id,child.id,periodKey,period,hash).first();
+                    if (cached?.commentary && (!config.privacyVersion || cached.config_hash.startsWith(`v3:${config.privacyVersion}:`)))
+                        commentary = (cached.config_hash === hash ? "" : "【等待更新】") + cached.commentary;
                 }
             } catch (error) {
                 console.warn("AI report commentary skipped:", error?.message || error);
             }
         }
-        const commentarySection = commentary ? `<div class="ai-commentary"><h2>AI 评语</h2><p>${escapeHtml(commentary)}</p><p class="note">* 评语由 AI 生成，仅供参考</p></div>` : "";
+        const facts = new Map([
+            ["审核",`通过 ${summary.approved} 项，驳回 ${summary.rejected} 项，待审核 ${summary.pending} 项，已审核通过率 ${rateText(summary.approvalRate)}`],
+            ["积分",`本期净积分 ${signedText(summary.netPoints)}，当前余额 ${reportData.currentBalance}`],
+            ["反馈",`表扬 ${summary.praiseCount} 次，批评 ${summary.criticismCount} 次`],
+            ["成就",`本期新解锁 ${summary.achievementCount} 项成就`]
+        ]);
+        const verifiedText = commentary.split(/\r?\n/).map(line=>{
+            const tag=line.match(/【(审核|积分|反馈|成就)】/);
+            const text=escapeHtml(line);
+            return tag ? `<p>${text}</p><details><summary>核对${tag[1]}依据</summary>${escapeHtml(facts.get(tag[1]))}</details>` : `<p>${text}</p>`;
+        }).join("");
+        const commentarySection = commentary ? `<div class="ai-commentary"><h2>AI 评语</h2>${verifiedText}<details><summary>核对本期全部统计</summary>${escapeHtml([...facts.values()].join("。"))}</details><p class="note">* 评语由 AI 生成，仅供参考</p></div>` : "";
         const inclusiveEnd = new Date(new Date(range.end).getTime() - 1).toISOString();
         const comparisonRows = [
             ["任务通过", summary.approved, previousSummary.approved, deltaText(summary.approved, previousSummary.approved)],
@@ -730,12 +946,13 @@ WHERE csi.child_id=? ORDER BY csi.sort_order, csi.created_at`).bind(child.id).al
     const childWarehouse = path.match(/^\/children\/([^/]+)\/warehouse$/);
     if (childWarehouse && method === "GET") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);
+        await ensureRedemptionAmountSchema(env);
         const child = await env.DB.prepare("SELECT id FROM children WHERE id=? AND parent_id=? AND deleted_at IS NULL").bind(childWarehouse[1], a.id).first();
         if (!child)
             return fail("NOT_FOUND", "孩子账号不存在", 404);
-        return ok((await env.DB.prepare(`SELECT rr.*, r.title, r.description, r.icon_type, r.icon_value, r.cost_points, r.redeem_weekdays
+        return ok((await env.DB.prepare(`SELECT rr.*, r.title, r.description, r.icon_type, r.icon_value, rr.charged_points AS cost_points, r.redeem_weekdays
 FROM reward_redemptions rr JOIN rewards r ON r.id=rr.reward_id
-WHERE rr.child_id=? AND rr.parent_id=? AND rr.status='redeemed'
+WHERE rr.child_id=? AND rr.parent_id=? AND r.parent_id=rr.parent_id AND rr.status='redeemed'
 ORDER BY rr.requested_at DESC`).bind(child.id, a.id).all()).results);
     }
     const feedbackEvent = path.match(/^\/children\/([^/]+)\/feedback-events$/);
@@ -912,6 +1129,12 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
                 .bind(targetId, a.id)
                 .run();
         }
+        await ensureTaskSetSchema(env);
+        const affected = await env.DB.prepare(`SELECT DISTINCT m.task_set_id FROM task_set_members m JOIN tasks t ON t.id=m.task_id
+            WHERE t.parent_id=? AND t.category_id IN (?,?) AND t.deleted_at IS NULL`).bind(a.id,category.id,targetId).all();
+        for (const row of affected.results) {
+            if (await taskSetHasOpenProgress(env,row.task_set_id)) return fail("TASK_SET_IN_PROGRESS","分类含未结算的任务集，请先处理进度",409);
+        }
         await env.DB.prepare("UPDATE tasks SET deleted_at=?, is_active=0, updated_at=? WHERE parent_id=? AND category_id=? AND deleted_at IS NULL")
             .bind(deletedAt, deletedAt, a.id, category.id)
             .run();
@@ -925,7 +1148,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     if (path === "/task-sets") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);
         await ensureTaskSetSchema(env);
-        if (method === "GET") return ok(await listTaskSets(env, a.id));
+        if (method === "GET") {
+            const sets = await listTaskSets(env,a.id);
+            return ok(await Promise.all(sets.map(async set => ({ ...set, hasOpenProgress: await taskSetHasOpenProgress(env,set.id) }))));
+        }
         if (method === "POST") {
             const input = await body(request);
             const title = String(input.title || "").trim();
@@ -940,6 +1166,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             if (window.error) return fail("BAD_REQUEST", window.error, 400);
             const occupied = await env.DB.prepare(`SELECT task_id FROM task_set_members WHERE task_id IN (${placeholders})`).bind(...taskIds).all();
             if (occupied.results.length) return fail("CONFLICT", "子任务已属于其他任务集", 409);
+            if(await containsRotation(env,a.id,taskIds))return fail("CONFLICT","轮值任务不能加入任务集",409);
             const eligible = await taskSetEligibleChildIds(env, a.id, taskIds);
             if (!eligible.length) return fail("BAD_REQUEST", "至少要有一名儿童同时拥有全部子任务", 400);
             const setId = id();
@@ -960,7 +1187,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         await ensureTaskSetSchema(env);
         const current = await env.DB.prepare("SELECT * FROM task_sets WHERE id=? AND parent_id=? AND deleted_at IS NULL").bind(taskSetPatch[1], a.id).first();
         if (!current) return fail("NOT_FOUND", "任务集不存在", 404);
+        const inProgress = await taskSetHasOpenProgress(env, current.id);
         if (method === "DELETE") {
+            if (inProgress) return fail("TASK_SET_IN_PROGRESS","任务集仍有未结算进度，暂不能解散",409);
             await env.DB.transaction(async () => {
                 await env.DB.prepare("UPDATE task_sets SET deleted_at=?, is_active=0, updated_at=? WHERE id=?").bind(nowIso(), nowIso(), current.id).run();
                 await env.DB.prepare("DELETE FROM task_set_members WHERE task_set_id=?").bind(current.id).run();
@@ -968,31 +1197,47 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             return ok(true);
         }
         const input = await body(request);
-        const title = String(input.title || "").trim();
+        const title = String(input.title ?? current.title).trim();
         const error = validateInput(title, INPUT_RULES.title, "标题") || validateInput(input.description || "", INPUT_RULES.description, "说明") || validateEnum(input.iconType || "emoji", ["emoji"], "图标类型");
         if (error) return fail("BAD_REQUEST", error, 400);
-        const currentWindowType = ["daily", "weekly", "monthly"].includes(current.window_type) ? current.window_type : "daily";
+        const currentWindowType = current.window_type || "custom";
         const currentRecurring = current.settlement_mode === "window" && currentWindowType !== "custom";
-        if (currentRecurring && Number(current.is_active) !== 0 && input.isActive === false) {
-            const stoppedAt = nowIso();
-            await env.DB.prepare("UPDATE task_sets SET title=?, description=?, icon_type='emoji', icon_value=?, is_active=0, recurrence_stopped_at=?, updated_at=? WHERE id=?")
-                .bind(title, input.description || "", input.iconValue || "🧩", stoppedAt, stoppedAt, current.id).run();
-            await settleTaskSetWindows(env, stoppedAt);
-            return ok(true);
-        }
         const previousIds = (await env.DB.prepare("SELECT task_id FROM task_set_members WHERE task_set_id=? ORDER BY sort_order").bind(current.id).all()).results.map((row) => row.task_id);
         const taskIds = input.taskIds === undefined ? previousIds : [...new Set(Array.isArray(input.taskIds) ? input.taskIds.filter(Boolean) : [])];
         const desiredActive = input.isActive === undefined ? Number(current.is_active) : input.isActive === false ? 0 : 1;
+        const sameMembers = taskIds.length === previousIds.length && taskIds.every(id => previousIds.includes(id));
+        const requestedPeriod = input.windowType ?? input.window_type ?? current.window_type;
+        const samePeriod = requestedPeriod === current.window_type && (input.settlementMode ?? current.settlement_mode) === current.settlement_mode;
+        if (inProgress && (!sameMembers || !samePeriod))
+            return fail("TASK_SET_IN_PROGRESS","有未结算进度，请保留原成员和周期",409);
+        if (currentRecurring && Number(current.is_active) !== 0 && input.isActive === false) {
+            const stoppedAt = nowIso();
+            await env.DB.prepare("UPDATE task_sets SET title=?, description=?, icon_type='emoji', icon_value=?, is_active=0, recurrence_stopped_at=?, updated_at=? WHERE id=?")
+                .bind(title, input.description ?? current.description, input.iconValue ?? current.icon_value, stoppedAt, stoppedAt, current.id).run();
+            await settleTaskSetWindows(env, stoppedAt);
+            return ok(true);
+        }
+        if (inProgress && desiredActive !== Number(current.is_active))
+            return fail("TASK_SET_IN_PROGRESS", "任务集仍有未结算进度，暂不能更换成员、周期或重新启用",409);
+        if (sameMembers && samePeriod && desiredActive === Number(current.is_active)) {
+            await env.DB.prepare("UPDATE task_sets SET title=?, description=?, icon_value=?, updated_at=? WHERE id=? AND parent_id=?")
+                .bind(title,input.description ?? current.description,input.iconValue ?? current.icon_value,nowIso(),current.id,a.id).run();
+            for (const [index,id] of taskIds.entries()) {
+                if (previousIds[index] !== id) await env.DB.prepare("UPDATE task_set_members SET sort_order=? WHERE task_set_id=? AND task_id=?").bind(index,current.id,id).run();
+            }
+            return ok(true);
+        }
         const settlementMode = "window";
         if (taskIds.length < 1) return fail("BAD_REQUEST", "任务集至少需要一个子任务", 400);
         const placeholders = taskIds.map(() => "?").join(",");
         const tasks = (await env.DB.prepare(`SELECT * FROM tasks WHERE parent_id=? AND id IN (${placeholders}) AND deleted_at IS NULL AND is_active=1 AND point_type='earn'`).bind(a.id, ...taskIds).all()).results;
         if (tasks.length !== taskIds.length) return fail("BAD_REQUEST", "子任务必须属于当前家庭、启用且为赚取积分任务", 400);
-        const window = taskSetWindowInput(input, tasks, localDateKey(undefined, await timezoneOffsetMinutes(env)));
+        const window = taskSetWindowInput({ ...input, windowType: requestedPeriod }, tasks, localDateKey(undefined, await timezoneOffsetMinutes(env)));
         if (window.error) return fail("BAD_REQUEST", window.error, 400);
         const structureChanged = taskIds.length !== previousIds.length || taskIds.some((taskId, index) => taskId !== previousIds[index]) || settlementMode !== (current.settlement_mode || "round") || window.windowType !== currentWindowType || JSON.stringify(window.windowWeekdays) !== JSON.stringify(normalizeWeekdays(current.window_weekdays)) || window.windowStart !== (current.window_start || null) || window.windowEnd !== (current.window_end || null) || desiredActive !== Number(current.is_active);
         const occupied = await env.DB.prepare(`SELECT task_id FROM task_set_members WHERE task_id IN (${placeholders}) AND task_set_id<>?`).bind(...taskIds, current.id).all();
         if (occupied.results.length) return fail("CONFLICT", "子任务已属于其他任务集", 409);
+        if(await containsRotation(env,a.id,taskIds))return fail("CONFLICT","轮值任务不能加入任务集",409);
         if (!(await taskSetEligibleChildIds(env, a.id, taskIds)).length) return fail("BAD_REQUEST", "至少要有一名儿童同时拥有全部子任务", 400);
         const updatedAt = nowIso();
         const reactivating = currentRecurring && Number(current.is_active) === 0 && desiredActive !== 0;
@@ -1015,6 +1260,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         const input = await body(request);
         return ok(await resolveTaskSetSettlement(env, a.id, taskSetSettlementResolve[1], input.action, actorAudit(a)));
     }
+    if(path==="/tasks/rotation"&&method==="POST")
+        return rotationRoute(env,requireRole(actor,["parent","parent_delegate"]).id,await body(request));
+    if (method==="POST" && ["/parent/task-drafts","/tasks/batch"].includes(path))
+        return drafts(env,requireRole(actor,["parent","parent_delegate"]),path,await body(request),createOneTask);
     if (path === "/tasks") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);
         if (method === "GET") {
@@ -1023,24 +1272,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         }
         const input = await body(request);
         if (method === "POST") {
-            const title = String(input.title || "").trim();
-            const err = validateInput(title, INPUT_RULES.title, "标题") || validateInput(input.points, INPUT_RULES.points, "积分") || validateInput(input.limitCount, INPUT_RULES.limitCount, "次数限制")
-                || validateEnum(input.period || "daily", ["daily", "weekly", "monthly", "once"], "周期")
-                || validateEnum(input.iconType || "emoji", ["emoji", "gallery_image"], "图标类型");
-            if (err) return fail("BAD_REQUEST", err, 400);
-            await validateCategoryOwnership(env, a.id, input.categoryId);
-            await ensureRequiredTaskSchema(env);
-            const taskId = id();
-            const { period, limitCount, isRequired, requiredCount, requiredPenaltyPoints, requiredRemedyEnabled, requiredRemedyCondition, requiredRemedyPoints, requiredRemedyDeadlineHours, gradingMode, completionStandards: standards, submissionDeadline } = normalizeTaskConfig(input);
-            const requiredRemedy = { enabled: requiredRemedyEnabled, condition: requiredRemedyCondition, points: requiredRemedyPoints, deadlineHours: requiredRemedyDeadlineHours };
-            const grading = { gradingMode, standards };
-            const deadline = { value: JSON.stringify(submissionDeadline) };
-            await validateChildIds(env, a.id, input.childIds || []);
-            await env.DB.prepare("INSERT INTO tasks (id, parent_id, category_id, title, description, period, point_type, points, icon_type, icon_value, limit_count, enabled_weekdays, is_active, is_required, required_count, required_penalty_points, required_remedy_enabled, required_remedy_condition, required_remedy_points, required_remedy_deadline_hours, grading_mode, completion_standards_json, submission_deadline_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                .bind(taskId, a.id, input.categoryId, title, input.description || "", period, "earn", Number(input.points || 0), input.iconType || "emoji", input.iconValue || "✅", limitCount, weekdayJson(input.enabledWeekdays || input.enabled_weekdays), input.isActive === false ? 0 : 1, isRequired, requiredCount, requiredPenaltyPoints, requiredRemedy.enabled, requiredRemedy.condition, requiredRemedy.points, requiredRemedy.deadlineHours, grading.gradingMode, JSON.stringify(grading.standards), deadline.value)
-                .run();
-            await replaceAssignees(env, a.id, "task_assignees", "task_id", taskId, input.childIds || []);
-            return ok(true);
+            return createOneTask(env,a,input);
         }
     }
     const taskExemption = path.match(/^\/tasks\/([^/]+)\/required-penalty-exemptions$/);
@@ -1055,10 +1287,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             return fail("NOT_FOUND", "可豁免的必做任务不存在", 404);
         const at = nowIso();
         const periodKeyValue = periodKey(task.period, at, await timezoneOffsetMinutes(env));
+        if(method==="POST"&&!onDuty(await rotations(env,a.id,task.id),task,input.childId,periodKeyValue))return fail("NOT_ASSIGNED","本期未轮到该孩子",409);
         const existing = await env.DB.prepare("SELECT id FROM task_required_penalties WHERE task_id=? AND child_id=? AND period_key=?")
             .bind(task.id, input.childId, periodKeyValue)
             .first();
         if (method === "DELETE") {
+            if (input.periodKey !== undefined && input.periodKey !== periodKeyValue)
+                return fail("STALE","豁免周期已变化，请刷新后重试",409);
             if (!existing)
                 return fail("NOT_FOUND", "本周期未豁免", 404);
             const exemption = await env.DB.prepare("SELECT id FROM task_required_penalties WHERE id=? AND parent_id=? AND penalty_points=0")
@@ -1089,6 +1324,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         if (!task || !normalizeTaskSubmissionDeadline(task.period, task.submission_deadline_json))
             return fail("NOT_FOUND", "可解除截止时间的任务不存在", 404);
         const periodKeyValue = periodKey(task.period, nowIso(), await timezoneOffsetMinutes(env));
+        if(method==="POST"&&!onDuty(await rotations(env,a.id,task.id),task,input.childId,periodKeyValue))return fail("NOT_ASSIGNED","本期未轮到该孩子",409);
         if (method === "DELETE") {
             const removed = await env.DB.prepare("DELETE FROM task_submission_deadline_exemptions WHERE task_id=? AND child_id=? AND parent_id=? AND period_key=?")
                 .bind(task.id, input.childId, a.id, periodKeyValue)
@@ -1116,6 +1352,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             .first();
         if (!task)
             return fail("NOT_FOUND", "任务不存在", 404);
+        if(await containsRotation(env,a.id,[task.id]))
+            return fail("CONFLICT","请先停止轮值，下一周期再修改任务规则",409);
         const taskSetMember = await env.DB.prepare("SELECT task_set_id FROM task_set_members WHERE task_id=?").bind(taskPatch[1]).first();
         if (taskSetMember && await taskSetWindowLocked(env, taskSetMember.task_set_id))
             return fail("TASK_SET_IN_PROGRESS", "时间窗任务集进行中，暂不能修改子任务", 409);
@@ -1270,6 +1508,11 @@ WHERE id=?`)
         return ok(result);
     }
     const review = path.match(/^\/task-submissions\/([^/]+)\/review$/);
+    if (review && method === "GET") {
+        const a = requireRole(actor, ["parent", "parent_delegate"]);
+        const row = await env.DB.prepare("SELECT status FROM task_submissions WHERE id=? AND parent_id=?").bind(review[1],a.id).first();
+        return row ? ok(row) : fail("NOT_FOUND", "提交不存在", 404);
+    }
     if (review && method === "PATCH") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);
         const audit = actorAudit(a);
@@ -1277,8 +1520,10 @@ WHERE id=?`)
         const sub = await env.DB.prepare("SELECT s.*, t.title, t.point_type, t.points, t.grading_mode, t.completion_standards_json FROM task_submissions s JOIN tasks t ON t.id=s.task_id WHERE s.id=? AND s.parent_id=? AND s.status='pending'")
             .bind(review[1], a.id)
             .first();
-        if (!sub)
-            return fail("NOT_FOUND", "待审核任务不存在", 404);
+        if (!sub) {
+            const prior = await env.DB.prepare("SELECT status FROM task_submissions WHERE id=? AND parent_id=?").bind(review[1],a.id).first();
+            return fail("NOT_FOUND", prior ? (prior.status === "approved" ? "该提交已通过" : "该提交已驳回") : "待审核任务不存在", 404);
+        }
         const status = input.approved ? "approved" : "rejected";
         if (status === "approved") {
             const existing = await env.DB.prepare("SELECT id FROM point_ledger WHERE source_type='task' AND source_id=?").bind(sub.id).first();
@@ -1319,9 +1564,9 @@ WHERE id=?`)
             actorLabel: audit.label,
             title: status === "approved" ? taskSetResult?.settled ? "任务集已完成" : "任务审核通过" : "任务被驳回",
             body: status === "approved"
-                ? taskSetResult ? (taskSetResult.settled ? `任务集「${taskSetResult.taskSet.title}」已完成，获得 ${taskSetResult.totalPoints} 积分。` : `「${sub.title || "子任务"}」已通过，任务集「${taskSetResult.taskSet.title}」进度 ${taskSetResult.progress.approved}/${taskSetResult.progress.total}，暂未单独加分。`)
+                ? taskSetResult ? (taskSetResult.settled ? `任务集「${taskSetResult.taskSet.title}」已完成，获得 ${taskSetResult.totalPoints} 积分。` : `「${sub.title || "子任务"}」已通过，任务集「${taskSetResult.taskSet.title}」${taskSetResult.progress.total ? '进度 '+(taskSetResult.progress.completed ?? taskSetResult.progress.approved)+'/'+taskSetResult.progress.total : '本期无要求'}，${taskSetResult.progress.mode === "window" ? "周期结束且审核完毕后结算" : "本轮凑齐后结算"}。`)
                     : (selectedStandard ? `家长已按「${selectedStandard.label}」通过你的任务，积分已结算。` : "家长已通过你的任务，积分已结算。")
-                : input.note || "家长驳回了这次任务提交。",
+                : `「${sub.title}」${input.note || "家长驳回了这次任务提交。"}`,
             eventType: status === "approved" ? taskSetResult?.settled ? "task_set_completed" : "task_approved" : "task_rejected",
             relatedType: taskSetResult?.settled ? "task_set_settlement" : "task_submission",
             relatedId: taskSetResult?.settled ? taskSetResult.settlementId : sub.id

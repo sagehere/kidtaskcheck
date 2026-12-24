@@ -6,6 +6,15 @@ import { Empty, FeedbackToast, Tabs, icon, formatPeriod, formatReset, formatTime
 import { LedgerModal } from "./components/LedgerModal";
 import { Shell } from "./components/Shell";
 
+export function roundTaskIds(ordered:string[], tasks:{id:string;canSubmit:boolean}[]) {
+  const available = new Set(tasks.filter(t=>t.canSubmit).map(t=>t.id));
+  return [...new Set([...ordered,...available])].filter(id=>available.has(id));
+}
+
+function daysText(days:number|null) {
+  return days == null ? "记录不足" : days+" 天";
+}
+
 function SchedulePlanEditor({
   html,
   onSelect,
@@ -75,6 +84,14 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const dragTimerRef = useRef<number | null>(null);
   const dragStateRef = useRef<{ taskId: string; group: string; required: boolean; activated: boolean; previous: string[]; startX: number; startY: number } | null>(null);
   const pollingRef = useRef<number | null>(null);
+  const [round, setRound] = useState<{ids:string[]; later:string[]; total:number} | null>(null);
+  const roundTitle = useRef<HTMLHeadingElement>(null);
+  const [readTitles,setReadTitles]=useState(false);
+  useEffect(()=>()=>{if(readTitles)window.speechSynthesis?.cancel()},[readTitles]);
+  const returnTask = useRef("");
+  const tokens = useRef(new Map<string,string>());
+  const [habit,setHabit] = useState("");
+  const [stats,setStats] = useState<any>(null);
 
   async function loadWarehouse() {
     setWarehouse(await api<WarehouseItem[]>("/warehouse").catch(() => []));
@@ -207,41 +224,73 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       moveTaskWallTask(targetId);
     }
   }
+  function sortButtons(task:any) {
+    const peers = sortedTasks.filter(t=>t.taskSetId===task.taskSetId && t.is_required===task.is_required);
+    const index = peers.indexOf(task);
+    if (peers.length<2) return null;
+    return <div className="actions">{[-1,1].map(step=>{
+      const other = peers[index+step];
+      const label = step<0 ? "上移" : "下移";
+      return <button key={label} className="secondary" aria-label={label+task.title} disabled={!other} onClick={event=>{
+        if (taskOrderSavingRef.current) return;
+        const next = [...taskOrderIds], from = next.indexOf(task.id), to = next.indexOf(other.id);
+        if (from<0 || to<0) return;
+        [next[from],next[to]] = [next[to],next[from]];
+        event.currentTarget.closest("article")?.focus();
+        void saveTaskWallOrder(next,taskOrderIds);
+      }}>{label}</button>;
+    })}</div>;
+  }
+
   function renderTaskCard(task: any, pinned = false, sortGroup = "") {
     const now = Date.now();
     const deadlineAt = task.deadlineAt ? Date.parse(task.deadlineAt) : NaN;
     const resetAt = task.resetAt ? Date.parse(task.resetAt) : NaN;
     const deadlineActive = Number.isFinite(deadlineAt) && (!Number.isFinite(resetAt) || now < resetAt);
     const deadlineLocked = !task.submissionDeadlineExempted && (deadlineActive && deadlineAt <= now || task.submitLockReason === "deadline" && (!Number.isFinite(resetAt) || now < resetAt));
-    const limited = deadlineLocked || task.submitLockReason !== "deadline" && !task.canSubmit;
+    const limited = task.onLeave || deadlineLocked || task.submitLockReason !== "deadline" && !task.canSubmit;
     const busyId = busy === "task:" + task.id;
     const points = (task.point_type === "earn" ? "+" : "-") + task.points;
     const isRequired = task.is_required === 1;
     const sortable = !!sortGroup && !pinned;
     return (
-      <article className={["task-card", "wall-card", pinned ? "pinned-card" : "", limited ? "is-muted" : "", isRequired ? "required-card" : "", sortable ? "is-sortable" : "", dragTaskId === task.id ? "is-dragging" : "", dragTargetId === task.id ? "is-drag-target" : ""].filter(Boolean).join(" ")} key={task.id} data-wall-task-id={sortable ? task.id : undefined} data-wall-group={sortable ? sortGroup : undefined} data-wall-required={sortable ? (isRequired ? "1" : "0") : undefined} onPointerDown={sortable ? (event) => startTaskWallDrag(event, task, sortGroup) : undefined} onPointerMove={sortable ? moveTaskWallDrag : undefined} onPointerUp={sortable ? () => endTaskWallDrag(true) : undefined} onPointerCancel={sortable ? () => endTaskWallDrag(false) : undefined}>
+      <article tabIndex={-1} data-task-card={pinned ? undefined : task.id} className={["task-card", "wall-card", pinned ? "pinned-card" : "", limited ? "is-muted" : "", isRequired ? "required-card" : "", sortable ? "is-sortable" : "", dragTaskId === task.id ? "is-dragging" : "", dragTargetId === task.id ? "is-drag-target" : ""].filter(Boolean).join(" ")} key={task.id} data-wall-task-id={sortable ? task.id : undefined} data-wall-group={sortable ? sortGroup : undefined} data-wall-required={sortable ? (isRequired ? "1" : "0") : undefined} onPointerDown={sortable ? (event) => startTaskWallDrag(event, task, sortGroup) : undefined} onPointerMove={sortable ? moveTaskWallDrag : undefined} onPointerUp={sortable ? () => endTaskWallDrag(true) : undefined} onPointerCancel={sortable ? () => endTaskWallDrag(false) : undefined}>
         <div className="card-head wall-card-head with-pin">
           {icon(task.icon_type, task.icon_value, task.title)}
           <div>
             <strong>{task.title}</strong>
-            <small>{formatPeriod(task.period)}</small>
+            <small>{formatPeriod(task.period)}{task.onDuty?" · 本期轮到你":""}</small>
           </div>
           {pinButton("task", task)}
         </div>
+        {readTitles && <button className="secondary" onPointerDown={e=>e.stopPropagation()} onClick={()=>{
+          speechSynthesis.cancel();
+          const speech=new SpeechSynthesisUtterance(task.title);
+          speech.lang="zh-CN";
+          speech.onerror=e=>{if(e.error!=="canceled"&&e.error!=="interrupted")setError("当前设备无法朗读，请检查语音设置")};
+          speechSynthesis.speak(speech);
+        }}>朗读任务名</button>}
         {task.description && <small className="card-description">{task.description}</small>}
+        {task.submissionStatus && <strong>{task.submissionStatus==="rejected" ? (task.onLeave && task.period==='daily' ? '已驳回，无需重做' : '需重做')+(task.rejectionNote ? ' · '+task.rejectionNote : '') : task.submissionStatus==="approved" ? "已通过" : "已提交，等待审核"}</strong>}
         <div className="card-meta">
           <span className={task.point_type === "earn" ? "positive" : "negative"}>{points} 积分</span>
           <span>{task.usedCount}/{task.limitCount} 次</span>
           {task.taskSetTitle && <span className="required-tag">任务集：{task.taskSetTitle}</span>}
-          {isRequired && <span className="required-tag">须完成{task.required_count || 1}次</span>}
+          {isRequired && !(task.onLeave && task.period==='daily') && <span className="required-tag">须完成{task.required_count || 1}次</span>}
           {task.requiredPenaltyExempted && <span className="exempted-tag">已豁免</span>}
           {task.submissionDeadlineExempted && <span className="exempted-tag">截止已解除</span>}
           <span>{task.periodKey}</span>
           {deadlineActive && <span>截止：{task.localDeadlineAt || formatTime(task.deadlineAt)}</span>}
           {deadlineActive && <span className={deadlineLocked ? "negative" : ""}>{task.submissionDeadlineExempted ? "本周期截止已解除" : deadlineLocked ? "已截止" : `剩余：${formatCountdown(deadlineAt - now, true)}`}</span>}
         </div>
-        <button disabled={limited || busyId} className="primary card-action" onClick={() => submitTask(task)}>
-          {busyId ? "提交中..." : limited ? deadlineLocked ? formatReset(task.resetAt, "距提交解锁", "已截止") : formatReset(task.resetAt) : "提交完成"}
+        {sortable && sortButtons(task)}
+        {task.helpStatus==="pending" ? <span role="status">已求助，等待家长回应</span> : <details onPointerDown={event=>event.stopPropagation()}>
+          <summary>{task.helpStatus==="received" ? "家长已收到 · 再次求助" : "需要帮忙"}</summary>
+          <div className="actions">{["看不懂步骤","缺少物品","需要一起做"].map(reason=>
+            <button key={reason} className="secondary" disabled={!!busy} onClick={()=>run("help:"+task.id,()=>api("/task-submissions/help",{method:"POST",body:JSON.stringify({taskId:task.id,reason})}),"已向家长求助")}>{reason}</button>)}</div>
+        </details>}
+        <button disabled={limited || !!busy} className="primary card-action" onClick={() => submitTask(task)}>
+          {busyId ? "提交中..." : task.onLeave ? "今日请假" : limited ? deadlineLocked ? formatReset(task.resetAt, "距提交解锁", "已截止") : formatReset(task.resetAt) : "提交完成"}
         </button>
       </article>
     );
@@ -249,7 +298,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
 
   function renderRewardCard(reward: any, pinned = false) {
     const limited = !reward.canRedeem;
-    const disabled = dash.balance < reward.cost_points || limited || busy === "reward:" + reward.id;
+    const disabled = dash.balance < reward.cost_points || limited || !!reward.soldOut || !!reward.missingTasks?.length || busy === "reward:" + reward.id;
     return (
       <article className={["mini-card", "wall-card", "reward-wall-card", pinned ? "pinned-card" : "", disabled ? "is-muted" : ""].filter(Boolean).join(" ")} key={reward.id}>
         <div className="card-head wall-card-head with-pin">
@@ -265,9 +314,16 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           <span className="cost"><Coins size={16} />{reward.cost_points} 积分</span>
           {reward.limitCount !== null && <span>{reward.usedCount}/{reward.limitCount} 次</span>}
         </div>
-        {pinned && rewardProgress(reward)}
+        {rewardProgress(reward)}
+        {dash.balance < reward.cost_points && <small>还差 {reward.cost_points - dash.balance} 分{dash.frozenPoints > 0 && ` · 另有 ${dash.frozenPoints} 分冻结`}</small>}
+        {reward.missingTasks?.map((task: any, i: number) => <small key={i}>{task.title}还差 {task.required_count - task.completed} 次
+          {task.taskId && <button className="secondary" onClick={()=>{
+            setRound(null); setActiveTab("tasks");
+            requestAnimationFrame(()=>{const el=document.querySelector<HTMLElement>('[data-task-card="'+CSS.escape(task.taskId)+'"]');el?.focus();el?.scrollIntoView({block:"center"})});
+          }}>查看任务</button>}</small>)}
+        {!!reward.soldOut && <small>库存不足</small>}
         <button className="secondary card-action" disabled={disabled} onClick={() => redeem(reward)}>
-          {busy === "reward:" + reward.id ? "兑换中..." : limited ? formatReset(reward.resetAt) : dash.balance < reward.cost_points ? "积分不足" : "兑换"}
+          {busy === "reward:" + reward.id ? "兑换中..." : limited ? formatReset(reward.resetAt) : disabled ? "暂不可兑换" : "兑换"}
         </button>
       </article>
     );
@@ -292,6 +348,38 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const groupedTaskIds = new Set(taskSets.flatMap((set: any) => set.taskIds || []));
   const taskById = new Map(taskRows.map((task: any) => [task.id, task]));
   const scheduledTaskIds = new Set(schedule.items.map((item) => item.taskId));
+  const currentTask = round?.ids.map(id=>taskById.get(id)).find(Boolean) as any;
+  const goal = dash.familyGoal;
+
+  function startRound() {
+    const ordered = showScheduleOnWall
+      ? schedule.slots.flatMap(slot=>schedule.items.filter(i=>i.slotId===slot.id).map(i=>i.taskId))
+      : taskSets.flatMap((set:any)=>sortedTasks.filter(t=>t.taskSetId===set.id).map(t=>t.id));
+    const ids = roundTaskIds(ordered,sortedTasks);
+    setRound({ids,later:[],total:ids.length});
+  }
+
+  function advance(id:string, later=false) {
+    returnTask.current = id;
+    setRound(prev=>prev && ({...prev,ids:prev.ids.filter(key=>key!==id),later:later ? [...prev.later,id] : prev.later}));
+  }
+
+  useEffect(()=>{
+    if (round) roundTitle.current?.focus();
+    else if (returnTask.current) {
+      const target = document.querySelector<HTMLElement>('[data-task-card="'+CSS.escape(returnTask.current)+'"]');
+      (target || document.getElementById("start-round"))?.focus();
+      returnTask.current="";
+    }
+  },[round,currentTask?.id]);
+
+  useEffect(()=>{
+    if (!habit) return;
+    let active=true;
+    api("/child-progress?taskId="+encodeURIComponent(habit)).then(data=>{if(active) setStats(data)})
+      .catch(()=>{if(active) setStats({error:true})});
+    return ()=>{active=false};
+  },[habit,dash]);
   const availableScheduleTasks = activeTasks.filter((task: any) => scheduledCountForTask(task.id) < getTaskScheduleLimit(task.id));
   const selectedScheduleSlot = schedule.slots.find((slot) => slot.id === activeScheduleSlotId);
 
@@ -587,6 +675,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       await load();
       window.dispatchEvent(new CustomEvent("app:refresh-notifications"));
     } catch (err) {
+      if (id.startsWith("reward:") || id.startsWith("task:")) await loadDashboard();
       setError(err instanceof Error ? err.message : "操作失败");
     } finally {
       setBusy("");
@@ -599,7 +688,14 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   }
   async function submitTask(task: any) {
     if (!window.confirm(`确认提交任务“${task.title}”？`)) return;
-    await run(`task:${task.id}`, () => api("/task-submissions", { method: "POST", body: JSON.stringify({ taskId: task.id }) }), "任务已提交，等待家长审核");
+    const key = task.id+":"+task.periodKey;
+    const token = tokens.current.get(key) || Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
+    tokens.current.set(key,token);
+    await run("task:"+task.id, async () => {
+      await api("/task-submissions", { method: "POST", body: JSON.stringify({ taskId: task.id, token }) });
+      tokens.current.delete(key);
+      if (round) advance(task.id);
+    }, "已交给家长，等待审核");
   }
 
   async function redeem(reward: any) {
@@ -658,8 +754,8 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           <h1>{me.displayName}</h1>
         </div>
         {dash.aiGreeting
-          ? <p className="ai-greeting">{dash.aiGreeting}{dash.aiRefreshPending ? " · 等待定时更新" : ""}</p>
-          : dash.aiRefreshPending ? <p className="ai-greeting muted">AI 寄语等待定时生成</p> : null
+          ? <p className="ai-greeting">{dash.aiGreeting}{dash.aiRefreshPending ? ` · ${dash.aiGreetingDate || ""} 等待更新` : ""}</p>
+          : dash.aiRefreshPending ? <p className="ai-greeting muted">AI 寄语等待更新</p> : null
         }
         <button className="metric large clickable" onClick={() => void openLedger()}>
           <Star />
@@ -686,7 +782,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           )) : <Empty text="完成任务后会解锁称号" />}
         </div>
       </section>
-      {pinnedCount > 0 && (
+      {pinnedCount > 0 && !round && (
         <section className={`pinned-strip ${pinnedCount === 1 ? "is-single" : "is-pair"}`} aria-label="置顶任务和奖励">
           {pinnedTask && (
             <div className="pinned-slot">
@@ -726,24 +822,35 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
         <div className="grid">
           <section className="panel child-panel">
             <div className="panel-title task-wall-title">
-              <ClipboardCheck /><h2>任务墙</h2><small className="task-wall-sort-hint">长按卡片排序</small>
+              <ClipboardCheck /><h2>任务墙</h2>{!round && !showScheduleOnWall && <small className="task-wall-sort-hint">长按或用按钮排序</small>}
+              {typeof speechSynthesis!=="undefined" && <label><input type="checkbox" checked={readTitles} onChange={e=>setReadTitles(e.target.checked)}/>朗读按钮</label>}
+              {!round && <button id="start-round" className="secondary" disabled={!sortedTasks.some(t=>t.canSubmit)} onClick={startRound}>逐项打卡</button>}
               <label className="toggle schedule-wall-toggle">
-                <input type="checkbox" checked={showScheduleOnWall} onChange={(e) => setShowScheduleOnWall(e.target.checked)} />
+                <input type="checkbox" disabled={!!round} checked={showScheduleOnWall} onChange={(e) => setShowScheduleOnWall(e.target.checked)} />
                 <span>日程表显示</span>
               </label>
             </div>
-            {!showScheduleOnWall ? (
+            {round ? <section className="stack round-view">
+              <h3 tabIndex={-1} ref={roundTitle}>{currentTask ? "第 "+(round.total-round.ids.length+1)+" 项，共 "+round.total+" 项 · "+currentTask.title : "本轮已看完"}</h3>
+              {currentTask && showScheduleOnWall && <small>{schedule.slots.filter(slot=>schedule.items.some(i=>i.slotId===slot.id && i.taskId===currentTask.id)).map(slot=>slot.title || fmtMinutes(slot.startMinutes)).join(" · ") || "未安排任务"}</small>}
+              {currentTask && renderTaskCard(currentTask)}
+              <div className="actions">
+                {currentTask && <button disabled={!!busy} className="secondary" onClick={()=>advance(currentTask.id,true)}>稍后做</button>}
+                {!!round.later.length && <button disabled={!!busy} className="secondary" onClick={()=>setRound({...round,ids:[...round.later,...round.ids],later:[]})}>回看稍后做（{round.later.length}）</button>}
+                <button className="secondary" disabled={!!busy} onClick={()=>{returnTask.current=currentTask?.id || returnTask.current;setRound(null)}}>返回任务墙</button>
+              </div>
+            </section> : !showScheduleOnWall ? (
               <div className="child-tab-list stack">
                 {taskSets.map((set: any) => {
                   const members = sortedTasks.filter((task: any) => task.taskSetId === set.id);
                   if (!members.length) return null;
                   const progress = set.progress || {};
                   const windowMode = set.settlementMode === "window" || set.settlement_mode === "window";
-                  const done = Number(progress.completed || progress.approved || 0), total = Number(progress.total || members.length), pending = Math.min(Number(progress.pending || 0), Math.max(0, total - done));
-                  const status = ({ active: "进行中", waiting_review: "等待审核", settled: "已完成", awaiting_decision: "等待家长处理", upcoming: "尚未开始" } as Record<string, string>)[progress.status] || "进行中";
+                  const done = Number(progress.completed || progress.approved || 0), total = Number(progress.total ?? members.length), pending = Number(progress.pending || 0);
+                  const status = windowMode && !total && progress.status==="active" ? "本期无要求" : windowMode && progress.status === "active" && done >= total && total > 0 ? "已达成，待周期结束结算" : ({ active: "进行中", waiting_review: "等待审核", settled: "已完成", awaiting_decision: "等待家长处理", upcoming: "尚未开始" } as Record<string, string>)[progress.status] || "进行中";
                   return <section className="panel task-set-wall" key={set.id}>
-                    <div className="panel-title">{icon(set.icon_type, set.icon_value, set.title)}<div><h2>{set.title}</h2><small>{windowMode ? `${set.windowType === "daily" ? "今日" : set.windowType === "weekly" ? "本周" : "本月"} · ${status}${progress.nextResetAt ? ` · 重置 ${String(progress.nextResetAt).slice(0, 10)}` : ""}` : `已完成 ${done}/${total}`} · {set.minPoints}{set.maxPoints !== set.minPoints ? `-${set.maxPoints}` : ""} 积分</small></div></div>
-                    <div className="task-set-progress" role="progressbar" aria-label={`${set.title}进度`} aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}><div><strong>已完成 {done}/{total} 次</strong>{pending > 0 && <span>待审核 {pending} 次</span>}</div><div className="task-set-progress-track"><span style={{ width: `${total ? done / total * 100 : 0}%` }} /><i style={{ width: `${total ? pending / total * 100 : 0}%` }} /></div></div>
+                    <div className="panel-title">{icon(set.icon_type, set.icon_value, set.title)}<div><h2>{set.title}</h2><small>{windowMode ? `${set.windowType === "custom" ? "指定日期" : set.windowType === "daily" ? "今日" : set.windowType === "weekly" ? "本周" : "本月"} · ${status}${progress.nextResetAt ? ` · 重置 ${String(progress.nextResetAt).slice(0, 10)}` : ""}` : `已完成 ${done}/${total}`} · {set.minPoints}{set.maxPoints !== set.minPoints ? `-${set.maxPoints}` : ""} 积分</small></div></div>
+                    {total>0 && <div className="task-set-progress" role="progressbar" aria-label={`${set.title}进度`} aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}><div><strong>已完成 {done}/{total} 次</strong>{pending > 0 && <span>待审核 {pending} 次</span>}</div><div className="task-set-progress-track"><span style={{ width: `${total ? done / total * 100 : 0}%` }} /><i style={{ width: `${total ? Math.min(pending, Math.max(0,total - done)) / total * 100 : 0}%` }} /></div></div>}
                     {set.description && <p className="card-description">{set.description}</p>}
                     <div className="wall-grid">{members.map((task: any) => renderTaskCard(task, false, "set:" + set.id))}</div>
                   </section>;
@@ -798,34 +905,28 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           </section>
         </div>
       )}
+      {activeTab==="tasks" && !round && <section className="panel stack">
+        {goal && <div><h2>家庭合作 · {goal.title}</h2>
+          <p>{goal.total==null ? "记录不足" : "本周 "+goal.total+"/"+goal.days+" 天 · 我贡献了 "+goal.mine+" 天"}</p>
+          {goal.total>=goal.days && <strong>🎉 全家一起达标啦！</strong>}
+        </div>}
+        <label>我的每周进步
+          <select value={habit} onChange={e=>{setHabit(e.target.value);setStats(null)}}>
+            <option value="">选择一项习惯</option>
+            {sortedTasks.map(t=><option value={t.id} key={t.id}>{t.title}</option>)}
+          </select>
+        </label>
+        {habit && <div role="status">{!stats ? "正在统计…" : stats.error ? "任务不可用或统计失败" : <>
+          <p>本周 {daysText(stats.current)} · 上周 {daysText(stats.previous)} · {stats.incomplete ? "可核实周最佳" : "历史最佳"} {daysText(stats.best)}</p>
+          {stats.best!=null && stats.current>stats.best && <strong>超过此前最佳！</strong>}
+          <small>按提交日期统计审核通过的天数，最佳取已结束的完整周。{stats.incomplete && "历史记录不全，已排除缺失的周。"}</small>
+        </>}</div>}
+      </section>}
       {activeTab === "rewards" && (
         <section className="panel child-panel">
           <div className="panel-title"><Gift /><h2>奖励墙</h2></div>
           <div className="wall-grid child-tab-list">
-            {rewardRows.length ? rewardRows.map((reward: any) => {
-              const limited = !reward.canRedeem;
-              const disabled = dash.balance < reward.cost_points || limited || busy === `reward:${reward.id}`;
-              return (
-                <article className={`mini-card wall-card reward-wall-card ${disabled ? "is-muted" : ""}`} key={reward.id}>
-                  <div className="card-head wall-card-head with-pin">
-                    {icon(reward.icon_type, reward.icon_value, reward.title)}
-                    <div>
-                      <strong>{rewardDisplayTitle(reward)}</strong>
-                      <small>{formatPeriod(reward.limit_period)}</small>
-                    </div>
-                    {pinButton("reward", reward)}
-                  </div>
-                  {reward.description && <small className="card-description">{reward.description}</small>}
-                  <div className="card-meta">
-                    <span className="cost"><Coins size={16} />{reward.cost_points} 积分</span>
-                    {reward.limitCount !== null && <span>{reward.usedCount}/{reward.limitCount} 次</span>}
-                  </div>
-                  <button className="secondary card-action" disabled={disabled} onClick={() => redeem(reward)}>
-                    {busy === `reward:${reward.id}` ? "兑换中..." : limited ? formatReset(reward.resetAt) : dash.balance < reward.cost_points ? "积分不足" : "兑换"}
-                  </button>
-                </article>
-              );
-            }) : <Empty text="暂无可兑换奖励" />}
+            {rewardRows.length ? rewardRows.map((reward: any) => renderRewardCard(reward)) : <Empty text="暂无可兑换奖励" />}
           </div>
         </section>
       )}
@@ -848,7 +949,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
                     </div>
                   </div>
                   {item.description && <small className="card-description">{item.description}</small>}
-                  <div className="card-meta"><span className="cost"><Coins size={16} />{item.cost_points} 积分</span></div>
+                  <div className="card-meta"><span className="cost"><Coins size={16} />{item.charged_points == null ? '实扣金额未知' : '已扣 '+item.charged_points+' 积分'}</span></div>
                 </article>
               )) : <Empty text="仓库暂无奖励" />}
             </div>
@@ -967,6 +1068,8 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
         <div className="modal-backdrop daily-review-backdrop" role="dialog" aria-modal="true" aria-label="昨日表现回顾">
           <section className="panel daily-review-modal">
             <div className="panel-title daily-review-title"><Star /><div><h2>昨日表现回顾</h2><small>{dailyReview.reviewDate} · {dailyReview.timezoneLabel}</small></div></div>
+            <p>{dailyReviewPraise.length ? "昨天你获得了 "+dailyReviewPraise.length+" 次表扬。" : dailyReview.totals.gained>0 ? "昨天你获得了 "+dailyReview.totals.gained+" 积分。" : "一起看看昨天的记录。"}
+              {remedyItems.length ? "今天可以先查看待补救事项。" : sortedTasks.some(t=>t.canSubmit) ? "今天可以先做「"+sortedTasks.find(t=>t.canSubmit).title+"」。" : "今天可以先看看日程表。"}</p>
             <div className="daily-review-totals">
               <span><small>净变化</small><strong className={dailyReview.totals.net >= 0 ? "positive" : "negative"}>{dailyReview.totals.net >= 0 ? "+" : ""}{dailyReview.totals.net}</strong></span>
               <span><small>获得</small><strong className="positive">+{dailyReview.totals.gained}</strong></span>

@@ -1,6 +1,6 @@
 # FEATURE_INDEX
 
-最近更新：2026-09-08
+最近更新：2026-12-23
 
 已确认实现缺陷与产品建议见 [BUSINESS_AUDIT](BUSINESS_AUDIT.md)。下面的“注意事项”包含目标约束，不代表所有边界场景均已正确实现。
 
@@ -47,6 +47,8 @@
 
 ## 3. 家长待办审核
 
+- 2026-12-22：`Shell.onReview` 按提交 ID 切到今日并聚焦对应孩子的档位选择，`ReviewPanel` 无默认档位。两处使用 `RejectButton` 编辑短句。GET `/task-submissions/:id/review` 只返回本家庭的处理状态，重复 PATCH 保留 404 并提示处理结果。
+
 - 功能说明：家长审核孩子提交的任务、核销或取消奖励兑换，并从通知中心快捷处理。
 - 用户入口：家长首页“待处理”标签、通知中心快捷操作。
 - P0：`src/ParentApp.tsx`、`src/components/Shell.tsx`、`server/api/routes/parent.js`、`server/api/routes/shared.js`
@@ -59,6 +61,8 @@
 - 最近更新时间：2026-07-22
 
 ## 4. 孩子账号、协同管理与家长资料
+
+- 2026-12-22：没有未归档孩子时，家长今日页 `Starter` 预览“放学后”。取消只丢弃组件草稿。POST `/parent/starter` 在单个事务内创建账号、分类、两项每日任务、奖励和分配，同一家庭和令牌重试不重复创建。覆盖见 `tests/benchmark-features.test.ts`。
 
 - 功能说明：家长创建/编辑/归档孩子账号，设置孩子 AI/demographic 字段和昨日表现回顾开关/阅读时间，维护协同管理账号和操作称谓。
 - 用户入口：家长“家庭/设置”相关区域。
@@ -85,6 +89,8 @@
 - 最近更新时间：2026-08-04
 
 ## 6. 奖励、兑换、仓库与退款
+
+- 2026-12-22 核对：孩子端置顶奖励已有余额进度，普通奖励墙与置顶卡共用 `renderRewardCard` 显示进度、差额、库存和缺失的前置任务。`/dashboard/child` 的 `canRedeem` 仅表示未超周期次数，成就锁提前过滤，余额由前端另判。`missingRewardTasks` 按任务周期批量统计审核通过和已归档事实，未分配或停用任务不显示标题。库存按整个家庭占用，核销星期不限制申请。兑换写入前仍复核。
 
 - 功能说明：家长维护奖励和兑换规则，孩子兑换奖励，家长核销/取消/退款，孩子查看或清理仓库；仓库含奖励与隐藏成就两个标签。
 - 用户入口：家长奖励配置、家长待办、孩子奖励/仓库页面。
@@ -123,7 +129,23 @@
 - 修改注意事项：批评可能冻结积分，补救后结算；召回要保留审计/归档语义；相关账本字段在 0021 之后扩展；反馈创建必须显式写入 `point_ledger.created_at=nowIso()` 并把同一 `createdAt` 传给通知，反馈记录查询用 `datetime(created_at)` 过滤并按 `datetime(created_at) DESC, created_at DESC, id DESC` 排序以兼容旧 SQLite 时间文本；反馈撤回弹窗的候选列表需要保持弹窗内滚动，避免记录较多时挤出操作按钮。
 - 最近更新时间：2026-06-13
 
+## 跨日期请假与对标补齐
+
+- P0 为 src/components/Leave.tsx、server/api/leave.js、parent 和 child 路由、utils.js、ChildApp。POST /tasks/leave 按家庭和孩子管理系统业务日，查询、预览、确认与部分撤销共用此入口。每日排除请假日，周月保留有可做日期的要求。旧提交保留，跨周期审核按原所属窗口。必做补算与任务集结算按孩子过滤。P2 为 0048_child_leave、benchmark-features 和 long-term 测试。
+- Starter 可编辑两项任务及奖励，已有孩子可追加。奖励卡仅跳转到任务墙可见任务。孩子仓库和家长退还面板展示 charged_points，金额未知禁选。ChildApp 提供任务名朗读和昨日回顾行动提示。
+- 清单图发送说明含分类。报告缓存版本 v3，AI 评语按标签关联可展开的本期统计。部署固定 KIDTASK_IMAGE，恢复回归见 tests/restore.test.js。
+
+## 中期试用 09–12（2026-12-22）
+
+- P0：`src/ChildApp.tsx`、`src/ParentApp.tsx`、`src/components/Shell.tsx`、`server/api/routes/{child,parent,shared}.js`、`server/api/trial.js`。P1：`src/styles.css`、`src/lib/domain.ts` 与 JS。P2：`migrations/0044_family_trial.sql`、`tests/benchmark-features.test.ts`、`tests/child-app.test.tsx`、`tests/migration.test.ts`。
+- 09：任务墙逐项打卡按分组或时段排列，暂跳仅本轮有效。上移下移限定同组同必做状态。POST `/task-submissions` 可带 token，按家庭和孩子在事务内去重，次数仍由服务端限制。
+- 10：POST `/task-submissions/help` 只接受三种固定原因。每个孩子每项任务保留最近一次求助，未回应时不重复提醒。家长待办与通知共用 PATCH `/tasks/help/:id`，已读不等于确认。
+- 11：POST `/tasks/daily-exemptions` 传 childId 取预览，回传 preview 在事务内重验日期与任务后确认。仅当日适用的每日必做项，已有记录跳过，沿用单项撤销并核对 periodKey。任务集、截止、账本不变。
+- 12：GET `/child-progress?taskId=…` 按通过明细和归档事实的提交业务日去重，最佳只取已结束且可核实的周。POST `/tasks/family-goal` 设置一个家庭共同任务和每周天数，taskId 为 null 关闭。儿童面板仅返回参与者可见的家庭进度与个人贡献，达标不发分。`ensureTrial` 复用 0044 的幂等建表语句。
+
 ## 9. 孩子端任务、积分与固定卡片
+
+- 2026-12-22：`childTaskSetsWithProgress` 复用列表成员、时区，按窗口批量统计，逐轮仍由原分支处理。P2 `tests/dashboard-benchmark.test.ts` 使用内存 SQLite 固定时间测 0/1/5/10 个任务集。PowerShell 设置 `$env:VITE_BENCH='1'` 后执行 `npm test -- tests/dashboard-benchmark.test.ts` 可记录每档 100 次读数。结果见 CHANGELOG_AI。
 
 - 功能说明：孩子查看今日任务、提交任务、查看积分/冻结积分、固定任务或奖励卡片、查看 AI 问候；成就墙支持隐藏称号，隐藏后可在仓库成就标签中展示回来。必做任务在任务墙中靠前排序并以醒目标记标识，卡片上提示"须完成X次"，当前周期已豁免时显示“已豁免”；设置提交截止时间的任务卡按系统时区显示截止时刻和秒级剩余倒计时，到期立即显示“已截止”并禁用提交；家长解除当前周期截止后显示“截止已解除”且允许提交。发生可补救的必做扣分时，在“待补救”面板显示条件、冻结积分、可挽回积分和倒计时。任务墙右上角支持"日程表显示"开关，打开后按已设置的日程时段组织任务，显示每个时段的计划内容，并保留未安排任务分组。每日首次进入儿童端时，若家长为该儿童启用回顾，必须先签收按系统时区生成的昨日积分与表扬回顾；未签收时，重新登录、关闭后重开或刷新页面会重置完整阅读倒计时，但轮询和切回标签页不会重置；签收后同一业务日重进不会重新生成或展示清单。回顾弹窗优先高亮实际生效的批评和必做任务处罚扣分，不将奖励消费或待补救冻结归为扣分；倒计时由家长设置（0–300 秒）后可签收，签收同时确认昨日全部消息中心通知；必做任务跨零点自动结算时按上一业务日归入账本、通知和回顾。
 - 用户入口：孩子登录后的首页、积分账本弹层、固定按钮。
@@ -173,6 +195,8 @@
 
 ## 12. AI 服务、问候与报告评论
 
+- 2026-12-22：六种用途共用 `nickname` 和 `hideFreeText`。P0 增加 `server/api/ai/cache.js`，P2 增加 `migrations/0043_ai_privacy.sql` 和 `tests/benchmark-features.test.ts`。隐私变更生成新版本，限制旧内容回显并撤销在途租约。每次发往模型前检查版本。草稿清单本地展示，用户提示词仍可包含个人信息。
+
 - 2026-11-13：官方 `api.openai.com` 根地址自动补 `/v1`；`gpt-6.1-terra` 使用 Chat Completions 的 `max_completion_tokens` 和 low 推理，问候/报告预算为 4096/8192。预览严格区分上游失败、拒答、长度上限和空响应，失败不写缓存；上游错误经脱敏、限长后包含状态、错误码和请求 ID，API 返回 502/超时 504，不透传鉴权 401。模型拉取和连接测试共用列表请求，失败不报成功；手动模型输入与完整候选下拉独立，地址/密钥变化清空候选并忽略迟到响应，保留草稿保护。
 
 - 功能说明：家长配置 OpenAI-compatible 文本 AI，拉取模型，测试连接，预览问候/周报/月报，系统定时生成孩子问候和报告评论。模型选择支持手动输入任意兼容模型名。预览结果可手动替换写入对应缓存，孩子端读取问候缓存时最多返回 200 个字符。
@@ -183,10 +207,13 @@
 - 主要调用链：settings load/save -> `/parent/ai-service`; model/test -> `/parent/ai-service/models|test`; preview -> `/parent/ai-service/preview`; preview/cache -> `/parent/ai-service/preview/cache`; scheduler -> `server/api/ai/scheduled.js` -> queue/orchestrator/cache。
 - 相关状态：`parent_ai_service_settings`、`ai_child_greetings`、`ai_report_commentaries`、`ai_generation_queue`、`ai_scheduled_refresh_runs`、`system_error_logs`、`system_settings.cleanup_last_stats_json`
 - 相关接口：`GET/PATCH /api/parent/ai-service`、`POST /api/parent/ai-service/models`、`POST /api/parent/ai-service/test`、`POST /api/parent/ai-service/preview`、`POST /api/parent/ai-service/preview/cache`
-- 修改注意事项：AI 预览默认不写缓存（`{ cache: false }`）；设置页 draft state 不能被轮询覆盖；新增 schema 要同时考虑 runtime ensure，且同一 DB 实例只执行一次、失败后允许下次重试；scheduled 使用管理员时区和已完成周期；周/月评语与 HTML/卡通报告复用同一份当前及上期数据，使用已审核通过率，并包含驳回原因、积分来源、必做异常和下一周期行动；报告内容版本参与 `aiReportConfigHash`，内容口径升级后旧缓存不会命中；预览替换缓存仍只替换当前配置 hash 下的缓存，不触发新 AI 调用。
+- 修改注意事项：AI 预览默认不写缓存（`{ cache: false }`）；设置页 draft state 不能被轮询覆盖；新增 schema 要同时考虑 runtime ensure，且同一 DB 实例只执行一次、失败后允许下次重试；scheduled 使用管理员时区和已完成周期；周/月评语与 HTML/卡通报告复用同一份当前及上期数据，使用已审核通过率，并包含驳回原因、积分来源、必做异常和下一周期行动；预览替换缓存不触发新 AI 调用。
+- 2026-12-22：文本按用途、内容版本、地址、模型与对应提示词生成缓存标识，密钥不参与。旧寄语及同孩子同周期同类型旧评语标记“等待更新”。保存返回 refresh，家长确认后 POST `/api/parent/ai-service/refresh`，GET 同路径只读本家庭当前周期队列统计。服务端按新配置和周期复核、复用队列行并撤销旧租约。预览替换必须回传 target 校验孩子、类型、周期和配置版本。已完成图片不自动重绘。
 - 最近更新时间：2026-07-22
 
 ## 13. AI 图片、漫画报告、打印清单图与日程表图
+
+- 2026-12-22：沿用第 12 节家庭隐私版本。隐藏时标题改为单份文档内的编号，省略计划、描述和补救文字，漫画不取或转发评语。已完成图片保留。
 
 - 2026-11-13：官方绘图请求使用 `output_format`，第三方保持 `format`；校验官方响应格式及已知图片文件头与请求格式一致。三类图片任务共用脱敏上游错误诊断，401 不重试；绘图密钥保持独立，页面提示留空保留旧值及生成使用已保存配置。
 
@@ -245,16 +272,17 @@
 
 ## 17. 任务集与延迟积分结算
 
-- 功能说明：家长可把赚取积分任务组成有标题、说明和 Emoji 的任务集。任务集统一使用每日、每周或每月自然周期；成员按自身周期、可做星期与必做次数累计，全部达成后立即统一结算。未达成的旧周期仍由家长决定补发或作废，儿童端显示已完成与待审核的进度条。
-- 用户入口：家长设置“任务集”、待处理审核、儿童任务墙、通知中心、打印清单与配置导入导出。
+- 功能说明：家长可把赚取积分任务组成有标题、说明和 Emoji 的任务集。新建任务集使用每日、每周或每月自然周期；成员按自身周期、可做星期与必做次数累计。当前周期结束且无待审后由调度结算，未达成由家长决定补发或作废。旧版逐轮任务集仍有独立审核结算路径。
+- 用户入口：家长“规则”页任务集、待处理审核、儿童任务墙、通知中心、打印清单与配置导入导出。
 - P0：`src/ParentApp.tsx`、`src/ChildApp.tsx`、`server/api/routes/{parent,child,shared}.js`、`server/api/utils.js`
 - P1：`src/components/Shell.tsx`、`src/types/api.ts`、`server/api/ai/orchestrator.js`
 - P2：`migrations/0035_task_sets.sql`、`migrations/0037_task_set_windows.sql`、`migrations/0038_recurring_task_set_windows.sql`、`tests/task-sets.test.ts`、`tests/concurrency.test.ts`、`tests/migration.test.ts`
 - 主要调用链：任务集管理 -> `/task-sets`; 孩子提交时快照 `task_set_id` -> `/task-submissions`; 逐轮审核 -> `/task-submissions/:id/review`; 时间窗结算 -> `schedulerTick` -> `settleTaskSetWindows`; 未达成决定 -> `/task-set-settlements/:id/resolve`。
 - 相关状态：`task_sets.settlement_mode/window_type/window_*`、`task_sets.recurrence_started_at/recurrence_stopped_at`、`task_set_members`、`task_set_settlements.status/cycle_key/cycle_*_at`、`task_set_settlement_items`、`task_submissions.task_set_id`、`task_submissions.approved_points`、`point_ledger`。
 - 相关接口：`GET/POST /api/task-sets`、`PATCH/DELETE /api/task-sets/:id`、`PATCH /api/task-set-settlements/:id/resolve`、`PATCH /api/task-submissions/:id/review`、`GET /api/dashboard/{parent,child}`、`GET/POST /api/config/{export,import}`。
-- 修改注意事项：一个任务只能归属一个任务集，成员必须为本家庭启用的赚取积分任务且共同适用至少一个孩子；指定日期窗开始日期只能是明天或以后，日期范围和星期同时生效，结束后等待全部待审记录处理。循环每周仅允许日/周任务，循环每月允许日/周/月任务，不允许一次性任务；启用期间锁定成员、周期、星期和成员任务配置，停用会截断当前周期且同一自然周期不得重新启用。每个循环结算以任务集、儿童和 `cycle_key` 唯一，完成程度分数以审核时 `approved_points` 快照为准；成功统一记任务集账本，补发改记单任务账本，作废只消费结算明细；账本和结算明细必须保持一对一，历史清理不得删除未消费提交。配置导出只保存循环类型和星期，导入的循环任务集默认停用。任务集子任务复选列表最大高度为 240px并在内容超出时内部滚动，移动端保持相同行为。Docker 镜像构建会以原生 Node 语法检查 `server/api/utils.js`；Vite/Vitest 转换通过不等价于生产 ESM 可解析。
-- 最近更新时间：2026-08-31
+- 修改注意事项：一个任务只能归属一个任务集，成员必须为本家庭启用的赚取积分任务且共同适用至少一个孩子。新建和编辑经 `taskSetWindowInput`，缺省或不支持的周期按每日处理，旧自定义日期参数不会创建指定日期窗。每日仅允许日任务，每周允许日/周任务，每月允许日/周/月任务；停用会截断当前周期且同一自然周期不得重新启用。每个循环结算以任务集、儿童和 `cycle_key` 唯一，完成程度分数以审核时 `approved_points` 快照为准；成功统一记任务集账本，补发改记单任务账本，作废只消费结算明细；历史清理不得删除未消费提交。配置导出包含成员引用、模式和窗口字段，普通导入的循环任务集默认停用。任务集子任务复选列表最大高度为 240px并在内容超出时内部滚动，移动端保持相同行为。Docker 镜像构建会以原生 Node 语法检查 `server/api/utils.js`；Vite/Vitest 转换通过不等价于生产 ESM 可解析。
+- 2026-12-22：周期进度用 `completed`，逐轮用 `approved`，家长待审和通知按提交所属周期。任务集 PATCH、DELETE、分类连带删除和配置覆盖在事务中检查未结算进度，包含待决定。保留改名、说明、图标、纯排序及显式停用路径。旧逐轮与指定日期窗测试直接构造历史记录。旧文件普通导入缺少周期时按成员最长周期推断，显式指定的周期仍校验兼容性。
+- 最近更新时间：2026-12-22
 
 
 ## 全等级审计修复维护补充（2026-09-08）
@@ -268,3 +296,23 @@
 - AI：scheduled 批次事务与补漏；queue/cartoon-queue 文本及三类图片令牌保护结果、缓存、失败和重试；家庭/孩子有效性在入队、执行及提交检查；提供商请求置于事务外。P2：`tests/ai-recovery.test.ts`，只用 mock。
 - UI：当前工作区重试并保留旧数据；日程读取失败禁止保存；AI 草稿不被加载覆盖；多控件 fieldset/legend，更多规则编辑自动展开。打印继续展示完整任务集成员规则并共享截止摘要。
 - 验收状态及限制以 `BUSINESS_AUDIT.md` 修复验收表为准，原审计复现不是当前缺陷清单。
+
+## 长期功能（2026-12-23）
+
+四项入口均在 `src/ParentApp.tsx`。定向测试 P2 为 `tests/long-term.test.ts` 和 `tests/migration.test.ts`。迁移 0045–0047 同时由对应模块运行时初始化。
+
+### AI 任务草稿
+
+- P0 为 `src/components/TaskDrafts.tsx`、`server/api/drafts.js`、`server/api/routes/parent.js`。P1 为 AI cache 与 providers，P2 为 0045_task_batches。
+- 规则页使用本地模板或 POST /parent/task-drafts，隐藏自由文本时禁止生成。单项和多项确认后 POST /tasks/batch，共用 createOneTask、事务和家庭批次去重。模型只能提供标题与说明。
+
+### 家长推送、只读事件
+
+- P0 为 `src/components/Delivery.tsx`、`public/parent-push.js`、`server/api/delivery.js`、`server/api/push.js`、`server/api/router.mjs` 和 `server/index.mjs`。P1 为 auth、shared、Dockerfile 和 Compose。P2 为 0046_delivery。
+- 设置页 /parent/delivery 按登录人和会话管理推送。求助即时，其他默认合并五分钟。HTTP 进程写后触发并每十秒检查，SQLite 租约防止并发重复领取。推送由当前会话读取 /parent/delivery/summary。未读数不能代替五类待办。
+- 主家长独立授权 GET /events 与可选 Webhook，只开放勾选类别的状态和数量。令牌摘要、目标、签名密钥不参与家庭导出。授权收窄或撤销废弃原重试。配置与验签见 DOCKER_DEPLOY.md。
+
+### 日、周、月轮值
+
+- P0 为 `src/components/Rotation.tsx`、`src/ChildApp.tsx`、`server/api/rotation.js`、parent、child、shared 路由和 utils.js。P1 为 AI orchestrator、配置导入导出；P2 为 0047_rotations、账本与并发测试。
+- POST /tasks/rotation 支持预览、开始、跳过、互换、代班和下期停止。按系统时区计算所属周期，提交后锁定，必做补算依历史当值人判定。跳过免扣，代班者承担本期责任。配置快照和导出停用轮值任务，不复制排班。

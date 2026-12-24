@@ -15,10 +15,37 @@ const NOTIFICATION_TABS: { value: NotificationTab; label: string }[] = [
   { value: "normal", label: "普通消息" }
 ];
 
-export function Shell({ me, refresh, children, onQuickAction, navigation = [], activeNavigation, onNavigate }: {
+export function RejectButton({ disabled, onReject }: { disabled?: boolean; onReject: (note: string) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [note, setNote] = useState("");
+  return <>
+    <button type="button" className="icon danger" title="驳回" aria-label="驳回" disabled={disabled}
+      onClick={() => { setNote("请补上最后一步"); dialog.current?.showModal(); }}><Trash2 size={16} /></button>
+    <dialog ref={dialog} aria-label="驳回原因" style={{border:0,borderRadius:16,maxWidth:"min(440px, 94vw)"}} onClick={e => e.stopPropagation()}>
+      <form className="stack" method="dialog" onSubmit={e => {
+        e.preventDefault();
+        if (!note.trim()) return;
+        dialog.current?.close();
+        onReject(note.trim());
+      }}>
+        <strong>选择或编辑给孩子的说明</strong>
+        <div className="actions">{["请补上最后一步", "请检查后再提交", "请和我一起完成"].map(text =>
+          <button type="button" className="secondary" key={text} onClick={() => setNote(text)}>{text}</button>)}</div>
+        <textarea aria-label="驳回原因" required value={note} onChange={e => setNote(e.target.value)} />
+        <div className="actions">
+          <button type="button" onClick={() => dialog.current?.close()}>取消</button>
+          <button className="danger" disabled={disabled || !note.trim()}>确认驳回</button>
+        </div>
+      </form>
+    </dialog>
+  </>;
+}
+
+export function Shell({ onReview, me, refresh, children, onQuickAction, navigation = [], activeNavigation, onNavigate }: {
   me: NonNullable<Me>;
   refresh: () => void;
   children: ReactNode;
+  onReview?: (id: string) => void;
   onQuickAction?: () => void;
   navigation?: ShellNavItem[];
   activeNavigation?: string;
@@ -98,16 +125,16 @@ export function Shell({ me, refresh, children, onQuickAction, navigation = [], a
     finally { setAckBusy(false); }
   }
 
-  async function quickAction(item: Notification, action: string) {
+  async function quickAction(item: Notification, action: string, note = "") {
     const busyKey = `${item.id}:${action}`;
     setQuickBusyId(busyKey);
     setQuickError("");
     try {
-      if (action === "approve") {
+      if (action === "help") {
+        await api("/tasks/help/" + item.related_id, { method: "PATCH", body: "{}" });
+      } else if (action === "approve") {
         await api(`/task-submissions/${item.related_id}/review`, { method: "PATCH", body: JSON.stringify({ approved: true, note: "" }) });
       } else if (action === "reject") {
-        const note = window.prompt("请输入驳回原因，孩子会看到这条说明");
-        if (note === null) { setQuickBusyId(""); return; }
         await api(`/task-submissions/${item.related_id}/review`, { method: "PATCH", body: JSON.stringify({ approved: false, note: note || "" }) });
       } else if (action === "redeem") {
         if (!window.confirm("确认核销该奖励？")) { setQuickBusyId(""); return; }
@@ -116,9 +143,11 @@ export function Shell({ me, refresh, children, onQuickAction, navigation = [], a
         if (!window.confirm("确认取消该奖励兑换？积分会自动退回。")) { setQuickBusyId(""); return; }
         await api(`/reward-redemptions/${item.related_id}/cancel`, { method: "PATCH", body: JSON.stringify({}) });
       }
-      await readOne(item.id);
+      if (action === "help") await loadNotifications();
+      else await readOne(item.id);
       onQuickAction?.();
     } catch (err) {
+      onQuickAction?.();
       setQuickError(err instanceof Error ? err.message : "操作失败");
     } finally {
       setQuickBusyId("");
@@ -132,7 +161,7 @@ export function Shell({ me, refresh, children, onQuickAction, navigation = [], a
   const canQuickAction = me.role === "parent" || me.role === "parent_delegate";
   function isActionable(item: Notification) {
     return canQuickAction && (
-      (item.related_type === "task_submission" && !item.requiresCompletionSelection) ||
+      item.related_type === "task_submission" || item.related_type === "task_help" ||
       (item.related_type === "reward_redemption" && item.event_type === "reward_requested")
     );
   }
@@ -160,13 +189,14 @@ export function Shell({ me, refresh, children, onQuickAction, navigation = [], a
           {item.actorLabel && <small className="source-line">操作者：{item.actorLabel}</small>}
         </div>
         <div className="notification-actions">
+          {canQuickAction && item.related_type === "task_help" && <button className="secondary" disabled={isBusy} onClick={() => quickAction(item, "help")}>确认收到</button>}
           {canQuickAction && item.related_type === "task_submission" && !item.requiresCompletionSelection && (
             <>
               <button className="icon good" title="通过" aria-label="通过" disabled={isBusy} onClick={() => quickAction(item, "approve")}><Check size={16} /></button>
-              <button className="icon danger" title="驳回" aria-label="驳回" disabled={isBusy} onClick={() => quickAction(item, "reject")}><Trash2 size={16} /></button>
+              <RejectButton disabled={isBusy} onReject={note => quickAction(item, "reject", note)} />
             </>
           )}
-          {canQuickAction && item.related_type === "task_submission" && item.requiresCompletionSelection && <small>请到待处理选择完成程度</small>}
+          {canQuickAction && item.related_type === "task_submission" && item.requiresCompletionSelection && item.related_id && <button className="secondary" onClick={() => { setOpen(false); onReview?.(item.related_id!); }}>请到待处理选择完成程度</button>}
           {canQuickAction && item.related_type === "reward_redemption" && item.event_type === "reward_requested" && (
             <>
               <button className="icon good" title="核销" aria-label="核销" disabled={isBusy} onClick={() => quickAction(item, "redeem")}><BadgeCheck size={16} /></button>

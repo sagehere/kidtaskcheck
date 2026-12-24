@@ -1,6 +1,8 @@
-import { historicalActivityIncomplete } from "../utils.js";
+import { historicalActivityIncomplete,pauseExportedRotations } from "../utils.js";
+import { rotations,onDuty } from "../rotation.js";
 import { redemptionChargedPoints } from "../utils.js";
 import { periodKey } from "../../../src/lib/domain.js";
+import { ensureTrial, familyGoal } from "../trial.js";
 import { ok, fail, body, id, nowIso, requireRole, timezoneOffsetMinutes, timezoneLabel, settingNumber, recalcAchievements, notificationRecipient, withNotificationSources, childIdsForParent, withLedgerSources, balancesForChildren, frozenPointsForChildren, listConfig, importConfig, ensureRewardOnceSchema, notify, actorAudit, DAY_MS, listConfigGroups, createConfigGroup, renameConfigGroup, refreshConfigGroupSnapshot, activateConfigGroup, deleteConfigGroup, clearCurrentConfig, ensureRequiredTaskSchema, ensureTaskSetSchema, pendingTaskSetDecisions, taskSetProgress } from "../utils.js";
 import { ensureCriticismRemedySchema, settleExpiredCriticismFreezes, activeRemedyItemsForChildren } from "../utils.js";
 
@@ -75,7 +77,7 @@ async function handleSharedRoutesInner(path, method, request, env, actor, url) {
             return ok({ unread });
         const rows = (await env.DB.prepare(`SELECT * FROM notifications
 WHERE recipient_type=? AND recipient_id=? AND read_at IS NULL
-ORDER BY CASE WHEN related_type IN ('task_submission', 'reward_redemption') THEN 0 ELSE 1 END,
+ORDER BY CASE WHEN related_type IN ('task_submission', 'reward_redemption', 'task_help') THEN 0 ELSE 1 END,
   created_at DESC,
   id DESC
 LIMIT 50`)
@@ -103,6 +105,7 @@ LIMIT 50`)
     if (path === "/config/export" && method === "GET") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);
         const config = await listConfig(env, a.id);
+        await pauseExportedRotations(env,a.id,config.tasks);
         const categoryNames = new Map(config.categories.map((category) => [category.id, category.name]));
         const taskNames = new Map(config.tasks.map((task) => [task.id, task.title]));
         const childNames = new Map((await env.DB.prepare("SELECT id, display_name FROM children WHERE parent_id=? AND deleted_at IS NULL")
@@ -350,6 +353,9 @@ WHERE pl.id=? AND pl.parent_id=? AND c.parent_id=? AND pl.source_type IN ('prais
             return ok(true);
         const placeholders = children.map(() => "?").join(",");
         await env.DB.prepare(`DELETE FROM point_ledger WHERE child_id IN (${placeholders})`).bind(...children).run();
+        await ensureTrial(env);
+        await env.DB.prepare("DELETE FROM task_help WHERE parent_id=?").bind(a.id).run();
+        await env.DB.prepare("DELETE FROM submission_requests WHERE parent_id=?").bind(a.id).run();
         await env.DB.prepare(`DELETE FROM task_submissions WHERE child_id IN (${placeholders})`).bind(...children).run();
         await env.DB.prepare(`DELETE FROM reward_redemptions WHERE child_id IN (${placeholders})`).bind(...children).run();
         await env.DB.prepare(`DELETE FROM child_achievements WHERE child_id IN (${placeholders})`).bind(...children).run();
@@ -368,6 +374,7 @@ WHERE pl.id=? AND pl.parent_id=? AND c.parent_id=? AND pl.source_type IN ('prais
         return ok({ historyIncomplete: await historicalActivityIncomplete(env,a.role === "child" ? a.parent_id : a.id,childId), timezoneOffsetMinutes: offset, timezoneLabel: timezoneLabel(offset), items: await withLedgerSources(env, rows, offset) });
     }
     if (path === "/dashboard/parent" && method === "GET") {
+
         const a = requireRole(actor, ["parent", "parent_delegate"]);
         await settleExpiredCriticismFreezes(env);
         const children = (await env.DB.prepare("SELECT id, display_name FROM children WHERE parent_id=? AND deleted_at IS NULL").bind(a.id).all()).results;
@@ -386,7 +393,9 @@ FROM tasks t
 JOIN task_assignees ta ON ta.task_id=t.id
 JOIN children c ON c.id=ta.child_id AND c.parent_id=t.parent_id AND c.deleted_at IS NULL
 WHERE t.parent_id=? AND t.is_required=1 AND t.is_active=1 AND t.deleted_at IS NULL`).bind(a.id).all()).results;
-        const currentRequired = requiredRows.map((row) => ({ childId: row.child_id, taskId: row.task_id, periodKey: periodKey(row.period, undefined, offset) }));
+        const rules=await rotations(env,a.id);
+        const currentRequired = requiredRows.filter(r=>onDuty(rules,{id:r.task_id,period:r.period},r.child_id,periodKey(r.period,undefined,offset)))
+            .map((row) => ({ childId: row.child_id, taskId: row.task_id, periodKey: periodKey(row.period, undefined, offset) }));
         const penaltyRows = (await env.DB.prepare("SELECT child_id, task_id, period_key FROM task_required_penalties WHERE parent_id=? AND penalty_points=0").bind(a.id).all()).results;
         const exempted = new Set(penaltyRows.map((row) => `${row.child_id}:${row.task_id}:${row.period_key}`));
         const requiredPenaltyExemptions = currentRequired.filter((row) => exempted.has(`${row.childId}:${row.taskId}:${row.periodKey}`));
@@ -398,19 +407,25 @@ JOIN task_submission_deadline_exemptions e ON e.task_id=t.id AND e.child_id=ta.c
 WHERE t.parent_id=? AND t.is_active=1 AND t.deleted_at IS NULL`).bind(a.id).all()).results;
         const submissionDeadlineExemptions = deadlineRows.filter((row) => row.period_key === periodKey(row.period, undefined, offset)).map((row) => ({ childId: row.child_id, taskId: row.task_id, periodKey: row.period_key }));
         const childCards = children.map((child) => ({ ...child, balance: balances.get(child.id) || 0, frozenPoints: frozenMap.get(child.id) || 0 }));
-        const pendingRows = (await env.DB.prepare("SELECT s.*, t.title, t.points, t.grading_mode, t.completion_standards_json, c.display_name child_name, ts.title task_set_title FROM task_submissions s JOIN tasks t ON t.id=s.task_id JOIN children c ON c.id=s.child_id LEFT JOIN task_sets ts ON ts.id=s.task_set_id WHERE s.parent_id=? AND s.status='pending' ORDER BY s.submitted_at").bind(a.id).all()).results;
+        const pendingRows = (await env.DB.prepare("SELECT s.*, t.title, t.points, t.grading_mode, t.completion_standards_json, c.display_name child_name, ts.title task_set_title, ts.window_type set_period FROM task_submissions s JOIN tasks t ON t.id=s.task_id JOIN children c ON c.id=s.child_id LEFT JOIN task_sets ts ON ts.id=s.task_set_id WHERE s.parent_id=? AND s.status='pending' ORDER BY s.submitted_at").bind(a.id).all()).results;
         const taskSetProgressRows = new Map();
+        const progressKey = row => `${row.task_set_id}:${row.child_id}:${["daily","weekly","monthly"].includes(row.set_period) ? periodKey(row.set_period,row.submitted_at,offset) : ""}`;
         for (const row of pendingRows) {
             if (row.task_set_id) {
-                const key = `${row.task_set_id}:${row.child_id}`;
-                if (!taskSetProgressRows.has(key)) taskSetProgressRows.set(key, await taskSetProgress(env, row.task_set_id, row.child_id));
+                const key = progressKey(row);
+                if (!taskSetProgressRows.has(key)) taskSetProgressRows.set(key, await taskSetProgress(env, row.task_set_id, row.child_id, row.submitted_at));
             }
         }
-        const pendingSubmissions = pendingRows.map((row) => ({ ...row, taskSetProgress: row.task_set_id ? taskSetProgressRows.get(`${row.task_set_id}:${row.child_id}`) : null }));
+        const pendingSubmissions = pendingRows.map((row) => ({ ...row, taskSetProgress: row.task_set_id ? taskSetProgressRows.get(progressKey(row)) : null }));
         return ok({
             children: childCards,
             remedyCriticisms: allRemedy,
             requiredPenaltyRemedies: allRequiredPenaltyRemedies,
+            familyGoal: await familyGoal(env,a.id),
+            helpRequests: (await env.DB.prepare(`SELECT h.id,h.reason,c.display_name,t.title FROM task_help h
+                JOIN children c ON c.id=h.child_id AND c.parent_id=h.parent_id
+                JOIN tasks t ON t.id=h.task_id AND t.parent_id=h.parent_id
+                WHERE h.parent_id=? AND h.acknowledged_at IS NULL AND c.deleted_at IS NULL ORDER BY h.created_at`).bind(a.id).all()).results,
             requiredPenaltyExemptions,
             submissionDeadlineExemptions,
             pendingSubmissions,

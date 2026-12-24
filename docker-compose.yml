@@ -1,6 +1,6 @@
 services:
   app:
-    image: ghcr.io/sagehere/kidtaskcheck:latest
+    image: ${KIDTASK_IMAGE:-ghcr.io/sagehere/kidtaskcheck:latest}
     restart: unless-stopped
     ports:
       - "100:3000"
@@ -9,6 +9,8 @@ services:
       ADMIN_USERNAME: admin
       ADMIN_PASSWORD: change-me-admin-password
       APP_URL: https://your-domain.com
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-}
+      WEBHOOK_ORIGINS: ${WEBHOOK_ORIGINS:-}
       DATABASE_PATH: /app/data/taskcheck.sqlite
       ENABLE_BUILTIN_SCHEDULER: "true"
     volumes:

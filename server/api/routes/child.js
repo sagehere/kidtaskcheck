@@ -1,6 +1,9 @@
 import { ensureRedemptionAmountSchema } from "../utils.js";
+import { leaveDays } from "../leave.js";
+import { rotations,onDuty } from "../rotation.js";
+import { ensureTrial, familyGoal, weeklyProgress } from "../trial.js";
 import { isWeekdayAllowed, nextPeriodReset, normalizeWeekdays, periodKey, taskSubmissionDeadlineState } from "../../../src/lib/domain.js";
-import { ok, fail, body, id, nowIso, requireRole, timezoneOffsetMinutes, localTimeText, childUsageForPeriod, childUsageCountsForPeriods, childLatestTaskStatuses, rewardLockedByAchievement, lockedRewardIdsByAchievement, unmetRewardPrerequisites, balance, frozenPointsForChild, recalcAchievements, notify, settleExpiredCriticismFreezes, settleRequiredTaskPenalties, activeRemedyCriticisms, activeRequiredPenaltyRemedies, ensureChildScheduleSchema, ensureChildTaskWallOrderSchema, sanitizeSchedulePlanHtml, ensureAchievementSchema, ensureRequiredTaskSchema, childDailyReview, childDailyReviewRequired, acknowledgeChildDailyReview, ensureTaskSetSchema, taskSetForSubmission, listTaskSets, taskSetProgress } from "../utils.js";
+import { ok, fail, body, id, nowIso, requireRole, timezoneOffsetMinutes, localTimeText, childUsageForPeriod, childUsageCountsForPeriods, childLatestTaskStatuses, rewardLockedByAchievement, lockedRewardIdsByAchievement, missingRewardTasks, balance, frozenPointsForChild, recalcAchievements, notify, settleExpiredCriticismFreezes, settleRequiredTaskPenalties, activeRemedyCriticisms, activeRequiredPenaltyRemedies, ensureChildScheduleSchema, ensureChildTaskWallOrderSchema, sanitizeSchedulePlanHtml, ensureAchievementSchema, ensureRequiredTaskSchema, childDailyReview, childDailyReviewRequired, acknowledgeChildDailyReview, ensureTaskSetSchema, taskSetForSubmission, listTaskSets, childTaskSetsWithProgress } from "../utils.js";
 import { loadAiGreetingSnapshot } from "../ai/index.js";
 
 export async function handleChildRoutes(path, method, request, env, actor, ctx) {
@@ -30,18 +33,55 @@ async function handleChildRoutesInner(path, method, request, env, actor, ctx) {
             return fail("DAILY_REVIEW_COUNTDOWN", "请等待倒计时结束后再签收", 409);
         return ok(true);
     }
-    if (path === "/task-submissions" && method === "POST") {
+    if (path === "/child-progress" && method === "GET") {
+        const a = requireRole(actor, ["child"]);
+        const taskId = new URL(request.url).searchParams.get("taskId");
+        const task = await env.DB.prepare(`SELECT t.id FROM tasks t JOIN task_assignees ta ON ta.task_id=t.id
+            WHERE ta.child_id=? AND t.parent_id=? AND t.id=? AND t.is_active=1 AND t.deleted_at IS NULL`)
+            .bind(a.id,a.parent_id,taskId).first();
+        if (!task) return fail("NOT_ASSIGNED","任务不可用",404);
+        return ok(await weeklyProgress(env,a,taskId,await timezoneOffsetMinutes(env)));
+    }
+    if ((path === "/task-submissions" || path === "/task-submissions/help") && method === "POST") {
         const a = requireRole(actor, ["child"]);
         await Promise.all([ensureRequiredTaskSchema(env), ensureTaskSetSchema(env)]);
         const input = await body(request);
+        if (typeof input?.taskId !== "string") return fail("INVALID_TASK","请选择任务");
         const task = await env.DB.prepare("SELECT t.* FROM tasks t JOIN task_assignees ta ON ta.task_id=t.id WHERE t.id=? AND ta.child_id=? AND t.parent_id=? AND t.is_active=1 AND t.deleted_at IS NULL")
             .bind(input.taskId, a.id, a.parent_id)
             .first();
         if (!task)
             return fail("NOT_ASSIGNED", "任务不存在或未分配给当前孩子", 404);
+        await ensureTrial(env);
         const submittedAt = nowIso();
+        const canAct=async()=>onDuty(await rotations(env,a.parent_id,task.id),task,a.id,periodKey(task.period,submittedAt,await timezoneOffsetMinutes(env)));
+        if (path === "/task-submissions/help") {
+            if(!await canAct())return fail("NOT_ASSIGNED","本期未轮到你",409);
+            if (!["看不懂步骤","缺少物品","需要一起做"].includes(input.reason)) return fail("INVALID_REASON","请选择求助原因");
+            const existing = await env.DB.prepare("SELECT acknowledged_at FROM task_help WHERE parent_id=? AND child_id=? AND task_id=?")
+                .bind(a.parent_id,a.id,task.id).first();
+            if (existing && !existing.acknowledged_at) return ok(true);
+            const helpId = id();
+            await env.DB.prepare(`INSERT INTO task_help(id,parent_id,child_id,task_id,reason,created_at) VALUES(?,?,?,?,?,?)
+                ON CONFLICT(parent_id,child_id,task_id) DO UPDATE SET id=excluded.id,reason=excluded.reason,created_at=excluded.created_at,acknowledged_at=NULL`)
+                .bind(helpId,a.parent_id,a.id,task.id,input.reason,submittedAt).run();
+            await notify(env,{ recipientType:"user",recipientId:a.parent_id,actorType:"child",actorId:a.id,
+                title:"孩子需要帮忙",body:a.displayName+" · "+task.title+" · "+input.reason,
+                eventType:"help_requested",relatedType:"task_help",relatedId:helpId });
+            return ok(true);
+        }
+        if (input.token !== undefined) {
+            if (typeof input.token !== "string" || !/^[a-f0-9-]{32,36}$/i.test(input.token)) return fail("INVALID_TOKEN","无效的提交标识");
+            const prior = await env.DB.prepare("SELECT task_id FROM submission_requests WHERE parent_id=? AND child_id=? AND token=?")
+                .bind(a.parent_id,a.id,input.token).first();
+            if (prior) return prior.task_id===task.id ? ok(true) : fail("REQUEST_CONFLICT","提交标识已使用",409);
+            await env.DB.prepare("INSERT INTO submission_requests(parent_id,child_id,token,task_id) VALUES(?,?,?,?)")
+                .bind(a.parent_id,a.id,input.token,task.id).run();
+        }
         const offset = await timezoneOffsetMinutes(env);
+        if((await leaveDays(env,a.parent_id,a.id)).has(periodKey("daily",submittedAt,offset)))return fail("ON_LEAVE","今天请假，暂停提交",409);
         const pkey = periodKey(task.period, submittedAt, offset);
+        if(!await canAct())return fail("NOT_ASSIGNED","本期未轮到你",409);
         const deadlineExempted = await env.DB.prepare("SELECT 1 FROM task_submission_deadline_exemptions WHERE task_id=? AND child_id=? AND parent_id=? AND period_key=?")
             .bind(task.id, a.id, a.parent_id, pkey)
             .first();
@@ -91,7 +131,7 @@ async function handleChildRoutesInner(path, method, request, env, actor, ctx) {
         const requestedAt = nowIso();
         const offset = await timezoneOffsetMinutes(env);
         const pkey = periodKey(reward.limit_period, requestedAt, offset);
-        const unmet = await unmetRewardPrerequisites(env, reward.id, a.id, requestedAt);
+        const unmet = (await missingRewardTasks(env, [reward.id], a, offset, requestedAt)).get(reward.id) || [];
         if (unmet.length)
             return fail("PREREQUISITE_NOT_MET", `前置任务未完成：${unmet.map((item) => `${item.title} ${item.completed}/${item.required_count}`).join("；")}`, 409);
         if (reward.limit_period !== "none" && reward.limit_count !== null) {
@@ -147,10 +187,11 @@ ON CONFLICT(child_id, item_type) DO UPDATE SET item_id=excluded.item_id, updated
     }
     if (path === "/warehouse" && method === "GET") {
         const a = requireRole(actor, ["child"]);
-        return ok((await env.DB.prepare(`SELECT rr.*, r.title, r.description, r.icon_type, r.icon_value, r.cost_points, r.redeem_weekdays
+        await ensureRedemptionAmountSchema(env);
+        return ok((await env.DB.prepare(`SELECT rr.*, r.title, r.description, r.icon_type, r.icon_value, rr.charged_points AS cost_points, r.redeem_weekdays
 FROM reward_redemptions rr JOIN rewards r ON r.id=rr.reward_id
-WHERE rr.child_id=? AND rr.status IN ('pending','redeemed') AND rr.hidden_from_child_at IS NULL
-ORDER BY rr.requested_at DESC`).bind(a.id).all()).results);
+WHERE rr.parent_id=? AND r.parent_id=rr.parent_id AND rr.child_id=? AND rr.status IN ('pending','redeemed') AND rr.hidden_from_child_at IS NULL
+ORDER BY rr.requested_at DESC`).bind(a.parent_id,a.id).all()).results);
     }
     if (path === "/warehouse/achievements" && method === "GET") {
         const a = requireRole(actor, ["child"]);
@@ -228,6 +269,7 @@ ORDER BY ca.unlocked_at DESC`).bind(a.id).all()).results);
             balance: await balance(env, a.id),
             frozenPoints: await frozenPointsForChild(env, a.id),
             aiGreeting: snapshot.greeting,
+            aiGreetingDate: snapshot.greetingDate,
             aiRefreshPending: snapshot.aiRefreshPending,
             child: a
         });
@@ -248,7 +290,11 @@ ORDER BY ca.unlocked_at DESC`).bind(a.id).all()).results);
         const currentTasks = await env.DB.prepare("SELECT t.*, tc.name category_name, tc.icon_type category_icon_type, tc.icon_value category_icon_value, wall.sort_order wall_sort_order FROM tasks t JOIN task_assignees ta ON ta.task_id=t.id LEFT JOIN child_task_wall_orders wall ON wall.child_id=ta.child_id AND wall.task_id=t.id JOIN task_categories tc ON tc.id=t.category_id WHERE ta.child_id=? AND t.parent_id=? AND t.is_active=1 AND t.deleted_at IS NULL ORDER BY tc.name, t.created_at DESC")
             .bind(a.id, a.parent_id)
             .all();
-        const enabledTasks = currentTasks.results.filter((task) => isWeekdayAllowed(task.enabled_weekdays, undefined, offset));
+        const days=await leaveDays(env,a.parent_id,a.id);
+        const onLeave=days.has(periodKey("daily",undefined,offset));
+        const rules=await rotations(env,a.parent_id);
+        const enabledTasks = currentTasks.results.filter(task=>isWeekdayAllowed(task.enabled_weekdays,undefined,offset)
+            && onDuty(rules,task,a.id,periodKey(task.period,undefined,offset)));
         const taskPeriods = enabledTasks.map((task) => ({ itemId: task.id, periodKey: periodKey(task.period, undefined, offset) }));
         const periodKeys = [...new Set(taskPeriods.map((task) => task.periodKey))];
         const [taskUsageCounts, taskStatuses, exemptionRows, deadlineExemptionRows] = await Promise.all([
@@ -265,6 +311,9 @@ ORDER BY ca.unlocked_at DESC`).bind(a.id).all()).results);
         const deadlineExempted = new Set(deadlineExemptionRows.results.map((row) => `${row.task_id}:${row.period_key}`));
         const taskSets = (await listTaskSets(env, a.parent_id)).filter((set) => Number(set.is_active) !== 0 && set.eligibleChildIds.includes(a.id));
         const taskSetByTaskId = new Map(taskSets.flatMap((set) => set.taskIds.map((taskId) => [taskId, set])));
+        const goal = await familyGoal(env,a.parent_id,a.id);
+        const help = new Map((await env.DB.prepare("SELECT task_id,acknowledged_at FROM task_help WHERE parent_id=? AND child_id=?")
+            .bind(a.parent_id,a.id).all()).results.map(row => [row.task_id,row.acknowledged_at ? "received" : "pending"]));
         const taskRows = enabledTasks.map((task, index) => {
             const pkey = taskPeriods[index].periodKey;
             const key = `${task.id}:${pkey}`;
@@ -281,14 +330,16 @@ ORDER BY ca.unlocked_at DESC`).bind(a.id).all()).results);
                 wallSortOrder: task.wall_sort_order === null || task.wall_sort_order === undefined ? null : Number(task.wall_sort_order),
                 enabledWeekdays: normalizeWeekdays(task.enabled_weekdays),
                 periodKey: pkey,
+                onDuty: rules.some(r=>r.task_id===task.id && r.period===task.period && r.start_key<=pkey && (!r.stop_key||r.stop_key>pkey)),
                 limitCount,
                 usedCount: activeCount,
                 remainingCount: Math.max(0, limitCount - activeCount),
-                canSubmit: !limitReached && (!deadline.locked || submissionDeadlineExempted),
+                onLeave, canSubmit: !onLeave && !limitReached && (!deadline.locked || submissionDeadlineExempted),
                 deadlineAt: deadline.deadlineAt,
                 localDeadlineAt: deadline.deadlineAt ? localTimeText(deadline.deadlineAt, offset) : "",
                 resetAt: deadline.locked ? deadline.unlockAt : nextPeriodReset(task.period, undefined, offset),
                 submitLockReason: deadline.locked && !submissionDeadlineExempted ? "deadline" : limitReached ? "limit" : null,
+                helpStatus: help.get(task.id),
                 submissionStatus: latest?.status || null,
                 rejectionNote: rejected?.review_note || "",
                 requiredPenaltyExempted: exempted.has(key),
@@ -298,11 +349,14 @@ ORDER BY ca.unlocked_at DESC`).bind(a.id).all()).results);
                 taskSetTitle: taskSet?.title || ""
             };
         });
-        const rewardRows = await env.DB.prepare("SELECT r.* FROM rewards r JOIN reward_assignees ra ON ra.reward_id=r.id WHERE ra.child_id=? AND r.parent_id=? AND r.is_active=1 AND r.deleted_at IS NULL ORDER BY r.cost_points")
+        const rewardRows = await env.DB.prepare(`SELECT r.*, CASE WHEN r.stock IS NOT NULL THEN r.stock <=
+            (SELECT COUNT(*) FROM reward_redemptions rr WHERE rr.parent_id=r.parent_id AND rr.reward_id=r.id AND rr.status IN ('pending','redeemed')) ELSE 0 END soldOut
+            FROM rewards r JOIN reward_assignees ra ON ra.reward_id=r.id WHERE ra.child_id=? AND r.parent_id=? AND r.is_active=1 AND r.deleted_at IS NULL ORDER BY r.cost_points`)
             .bind(a.id, a.parent_id)
             .all();
         const lockedRewardIds = await lockedRewardIdsByAchievement(env, rewardRows.results.map((reward) => reward.id), a.id);
         const rewardsWithLocks = rewardRows.results.filter((reward) => !lockedRewardIds.has(reward.id));
+        const missing = await missingRewardTasks(env, rewardsWithLocks.map(r => r.id), a, offset);
         const rewardPeriods = rewardsWithLocks.map((reward) => ({ itemId: reward.id, periodKey: periodKey(reward.limit_period, undefined, offset) }));
         const rewardUsageCounts = await childUsageCountsForPeriods(env, "reward_redemptions", "reward_id", a.id, rewardPeriods, ["pending", "redeemed"]);
         const rewards = rewardsWithLocks.map((reward, index) => {
@@ -311,6 +365,8 @@ ORDER BY ca.unlocked_at DESC`).bind(a.id).all()).results);
             const usedCount = limitCount === null ? 0 : rewardUsageCounts.get(`${reward.id}:${pkey}`) || 0;
             return {
                 ...reward,
+                missingTasks: (missing.get(reward.id) || []).map(({task_id,...item}) =>
+                    enabledTasks.some(t=>t.id===task_id) ? {...item, taskId:task_id} : item),
                 redeemWeekdays: normalizeWeekdays(reward.redeem_weekdays),
                 periodKey: pkey,
                 limitCount,
@@ -332,11 +388,13 @@ ORDER BY ca.unlocked_at DESC`).bind(a.id).all()).results);
             pinnedTaskId: visiblePinnedTaskId,
             pinnedRewardId: visiblePinnedRewardId,
             tasks: taskRows,
-            taskSets: await Promise.all(taskSets.map(async (set) => ({ ...set, progress: await taskSetProgress(env, set.id, a.id) }))),
+            familyGoal: goal ? {...goal,...await weeklyProgress(env,a,goal.task_id,offset,true)} : null,
+            taskSets: await childTaskSetsWithProgress(env, taskSets, a, offset, undefined, days),
             rewards,
             remedyCriticisms: await activeRemedyCriticisms(env, a.id, offset),
             requiredPenaltyRemedies: await activeRequiredPenaltyRemedies(env, a.id, offset),
             aiGreeting: snapshot.greeting,
+            aiGreetingDate: snapshot.greetingDate,
             aiRefreshPending: snapshot.aiRefreshPending,
             dailyReview: dailyReviewRequired ? await childDailyReview(env, a.id, offset, reviewAt, dailyReviewEntry) : null,
             achievements: (await env.DB.prepare("SELECT a.*, ca.unlocked_at FROM achievements a JOIN child_achievements ca ON ca.achievement_id=a.id WHERE ca.child_id=? AND ca.hidden_from_child_at IS NULL ORDER BY ca.unlocked_at DESC").bind(a.id).all()).results

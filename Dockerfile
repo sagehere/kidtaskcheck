@@ -4,6 +4,7 @@ COPY package*.json ./
 RUN npm ci
 COPY index.html tsconfig.json types.d.ts vite.config.mjs ./
 COPY src ./src
+COPY public ./public
 RUN npm run build
 
 FROM node:24-slim AS runtime

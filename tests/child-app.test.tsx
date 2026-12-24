@@ -1,6 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ChildApp } from "../src/ChildApp";
+import { ChildApp, roundTaskIds } from "../src/ChildApp";
+
+it("follows schedule order once, then includes eligible unscheduled tasks",()=>{
+  const tasks = ["a","b","locked","c"].map(id=>({id,canSubmit:id!=="locked"}));
+  expect(roundTaskIds(["b","gone","b","locked","a"],tasks)).toEqual(["b","a","c"]);
+  expect(roundTaskIds([],tasks)).toEqual(["a","b","c"]);
+});
 
 describe("ChildApp initial render", () => {
   it("shows only generic loading before the dashboard response", () => {

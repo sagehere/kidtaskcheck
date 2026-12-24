@@ -1,3 +1,7 @@
+import { Leave } from "./components/Leave";
+import { Rotation } from "./components/Rotation";
+import { TaskDrafts } from "./components/TaskDrafts";
+import { Delivery } from "./components/Delivery";
 import { submissionDeadlineText } from "./lib/domain";
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import {
@@ -9,7 +13,7 @@ import { api } from "./api/client";
 import { Field, Empty, FeedbackToast, Tabs, Toggle, EditDialog, icon, WeekdayPicker, formatPeriod, formatTime, weekdayLabel, rewardDisplayTitle, PrerequisiteEditor, normalizeWeekdaysLocal } from "./components/UI";
 import { EmojiSelect } from "./components/EmojiSelect";
 import { LedgerModal } from "./components/LedgerModal";
-import { Shell } from "./components/Shell";
+import { Shell, RejectButton } from "./components/Shell";
 import { ACHIEVEMENT_CONDITIONS, conditionFromAchievement, achievementPayload, formatAchievementRule } from "./lib/appHelpers";
 
 type ParentAiServiceStoredConfig = Omit<ParentAiServiceConfig, "apiKey"> & { updatedAt?: string };
@@ -67,6 +71,7 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
   const [reportSettings, setReportSettings] = useState<ReportContentSettings>(() => cloneReportContentSettings());
   const [delegates, setDelegates] = useState<ParentDelegate[]>([]);
   const [dashboard, setDashboard] = useState<any>({ children: [], pendingSubmissions: [], pendingRedemptions: [] });
+  const [reviewTarget, setReviewTarget] = useState("");
   const [activeTab, setActiveTab] = useState<"today" | "family" | "rules" | "reports" | "settings">("today");
   const [ledgerChild, setLedgerChild] = useState<{ id: string; display_name: string } | null>(null);
   const [refundChild, setRefundChild] = useState<Child | null>(null);
@@ -87,8 +92,32 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
   const [aiTesting, setAiTesting] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; error?: string; models?: string[] } | null>(null);
   const [selectedAiTestChildId, setSelectedAiTestChildId] = useState("");
+  type RefreshItem = { type: "greeting" | "report_weekly" | "report_monthly"; children: string[]; period: string; version: string };
+  const [refreshPlan, setRefreshPlan] = useState<RefreshItem[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState("");
+  const [queueStatus, setQueueStatus] = useState("");
+  useEffect(() => {
+    if (activeTab !== "settings" || refreshing || refreshPlan.length) return;
+    let stopped = false;
+    let timer: number;
+    async function checkQueue() {
+      try {
+        const { pending = 0, processing = 0, completed = 0, failed = 0 } = await api<Record<string, number>>("/parent/ai-service/refresh");
+        if (stopped) return;
+        setQueueStatus(pending + processing + completed + failed
+          ? `本期文本任务 · 排队 ${pending} · 生成中 ${processing} · 已生成 ${completed} · 失败 ${failed}`
+          : "");
+        if (pending || processing) timer = window.setTimeout(checkQueue, REFRESH_INTERVAL_MS);
+      } catch {
+        if (!stopped) setQueueStatus("暂时无法读取生成状态，重新进入设置可重试");
+      }
+    }
+    void checkQueue();
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [activeTab, refreshing, refreshPlan]);
   const [aiPreviewing, setAiPreviewing] = useState<"" | "greeting" | "weeklyReport" | "monthlyReport">("");
-  const [aiPreviewResult, setAiPreviewResult] = useState<{ title: string; text: string; type: string; childId: string } | null>(null);
+  const [aiPreviewResult, setAiPreviewResult] = useState<{ title: string; text: string; type: string; childId: string; target: unknown } | null>(null);
   const [aiPreviewCaching, setAiPreviewCaching] = useState(false);
   const [cartoonReportGenerating, setCartoonReportGenerating] = useState<"" | "weekly" | "monthly">("");
   const [cartoonReportResult, setCartoonReportResult] = useState<(CartoonReportResponse & { title: string }) | null>(null);
@@ -113,6 +142,7 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
   function syncAiDraft(nextConfig: ParentAiServiceStoredConfig) {
     resetAiModels();
     setDraftAiConfig({
+      nickname: nextConfig.nickname || "", hideFreeText: !!nextConfig.hideFreeText,
       baseUrl: nextConfig.baseUrl,
       model: nextConfig.model,
       prompt: nextConfig.prompt,
@@ -205,12 +235,12 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
     setAiPreviewing(type);
     setError("");
     try {
-      const result = await api<{ text: string }>("/parent/ai-service/preview", {
+      const result = await api<{ text: string; target: unknown }>("/parent/ai-service/preview", {
         method: "POST",
         body: JSON.stringify({ childId, type })
       });
       if (!result.text) throw new Error("AI 未返回有效内容");
-      setAiPreviewResult({ title, text: result.text, type, childId });
+      setAiPreviewResult({ title, text: result.text, target: result.target, type, childId });
     } catch (err) {
       setError(err instanceof Error ? err.message : "AI 预览失败");
     } finally {
@@ -224,7 +254,7 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
     try {
       await api("/parent/ai-service/preview/cache", {
         method: "POST",
-        body: JSON.stringify({ childId, type, text })
+        body: JSON.stringify({ childId, type, text, target: aiPreviewResult?.target })
       });
       setAiPreviewResult(null);
       setMessage("已成功写入缓存");
@@ -356,6 +386,8 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
     }
   }
 
+
+
   async function create(path: string, data: Record<string, unknown>, note: string) {
     return run(() => api(path, { method: "POST", body: JSON.stringify(data) }), note);
   }
@@ -410,21 +442,14 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
     await run(() => api("/config/clear-current", { method: "POST", body: JSON.stringify({}) }), "当前配置已清空");
   }
 
-  async function review(id: string, approved: boolean, completionLabel = "") {
-    if (!approved) {
-      const note = window.prompt("请输入驳回原因，孩子会看到这条说明", "");
-      if (note === null) return;
-      await run(
-        () => api(`/task-submissions/${id}/review`, { method: "PATCH", body: JSON.stringify({ approved, note }) }),
-        "任务已驳回"
-      );
-      return;
-    }
-    await run(
-      () => api(`/task-submissions/${id}/review`, { method: "PATCH", body: JSON.stringify({ approved, note: "", completionLabel }) }),
-      "任务已通过，积分将按适用规则结算"
+  async function review(id: string, approved: boolean, completionLabel = "", note = "") {
+    const success = await run(
+      () => api(`/task-submissions/${id}/review`, { method: "PATCH", body: JSON.stringify({ approved, note, completionLabel }) }),
+      approved ? "任务已通过，积分将按适用规则结算" : "任务已驳回"
     );
+    if (!success) await loadDashboard();
   }
+
   async function resolveTaskSetDecision(id: string, action: "release" | "forfeit") {
     const label = action === "release" ? "补发单任务积分" : "作废全部积分";
     if (!window.confirm(`确认${label}？该操作不可撤销。`)) return;
@@ -510,9 +535,9 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
     );
   }
 
-  async function revokeRequiredPenaltyExemption(data: { childId: string; taskId: string }) {
+  async function revokeRequiredPenaltyExemption(data: { childId: string; taskId: string; periodKey?: string }) {
     await run(
-      () => api(`/tasks/${data.taskId}/required-penalty-exemptions`, { method: "DELETE", body: JSON.stringify({ childId: data.childId }) }),
+      () => api(`/tasks/${data.taskId}/required-penalty-exemptions`, { method: "DELETE", body: JSON.stringify({ childId: data.childId, periodKey:data.periodKey }) }),
       "本周期必做扣分豁免已撤销"
     );
   }
@@ -753,6 +778,20 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
     <Shell
       me={me}
       refresh={refresh}
+      onReview={async id => {
+        setActiveTab("today");
+        setError("");
+        try {
+          const fresh = await api<any>("/dashboard/parent");
+          setDashboard(fresh);
+          if (!fresh.pendingSubmissions.some((item: any) => item.id === id)) {
+            const { status } = await api<{status:string}>(`/task-submissions/${id}/review`);
+            setError(status === "approved" ? "该提交已通过" : status === "rejected" ? "该提交已驳回" : "请刷新待审核列表");
+            return;
+          }
+          setReviewTarget(id);
+        } catch (err) { setError((err as Error).message); }
+      }}
       onQuickAction={() => void load()}
       navigation={[
         { value: "today", label: "今日", icon: <ClipboardCheck /> },
@@ -789,6 +828,8 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
 
       {activeTab === "today" && (
         <>
+          <Starter kids={dashboard.children || children} onSave={data => create("/parent/starter", data, "已保存起步规则")} />
+          {!!dashboard.children?.length && <details className="panel"><summary>请假与撤销</summary><Leave kids={dashboard.children} refresh={refreshWorkspace}/></details>}
           <div className="dashboard-strip">
             {dashboard.children?.map((child: Child) => (
               <button className="child-tile clickable" key={child.id} onClick={() => void loadLedger(child)}>
@@ -800,13 +841,37 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
             ))}
           </div>
           <div className="grid two">
-            <ReviewPanel title="任务审核" items={dashboard.pendingSubmissions || []} empty="没有待审核任务" approve={(id, completionLabel) => review(id, true, completionLabel)} reject={(id) => review(id, false)} />
+            {dashboard.helpRequests?.length > 0 && <section className="panel stack">
+              <h2>孩子求助</h2>
+              {dashboard.helpRequests.map((h:any) => <article className="row" key={h.id}>
+                <div><strong>{h.display_name} · {h.title}</strong><span>{h.reason}</span></div>
+                <button className="secondary" onClick={() => run(() => api("/tasks/help/"+h.id,{method:"PATCH",body:"{}"}),"已通知孩子")}>确认收到</button>
+              </article>)}
+            </section>}
+            <ReviewPanel target={reviewTarget} onLocated={() => setReviewTarget("")} title="任务审核" items={dashboard.pendingSubmissions || []} empty="没有待审核任务" approve={(id, completionLabel) => review(id, true, completionLabel)} reject={(id,note) => review(id, false, "", note)} />
             <RedemptionPanel items={dashboard.pendingRedemptions || []} onFinish={finishRedemption} />
           </div>
           {(dashboard.pendingTaskSetDecisions || []).length > 0 && <section className="panel"><div className="panel-title"><Users /><h2>任务集积分处理</h2></div><div className="list">{dashboard.pendingTaskSetDecisions.map((item: any) => <article className="row" key={item.id}><div><strong>{item.task_set_title}</strong><span>{item.child_name}{item.cycle_key ? ` · ${item.cycle_key}` : ""} · 待处理 {item.potential_points || 0} 积分</span></div><div className="actions"><button className="secondary" onClick={() => void resolveTaskSetDecision(item.id, "release")}>补发单任务积分</button><button className="danger" onClick={() => void resolveTaskSetDecision(item.id, "forfeit")}>全部作废</button></div></article>)}</div></section>}
           <div className="grid two">
             <PraiseCriticismPanel children={children} templates={feedbackTemplates.filter((item) => item.is_active !== 0)} onSubmit={applyFeedback} remedyItems={[...(dashboard.remedyCriticisms || []), ...(dashboard.requiredPenaltyRemedies || [])]} onRemedy={(id, sourceType) => void confirmRemedy(id, sourceType)} />
-            <RequiredPenaltyExemptionPanel children={children} tasks={tasks} exemptions={dashboard.requiredPenaltyExemptions || []} onSubmit={exemptRequiredPenalty} onRevoke={revokeRequiredPenaltyExemption} />
+            <RequiredPenaltyExemptionPanel onBatch={preview=>create("/tasks/daily-exemptions",{childId:preview.childId,preview},"今日免扣已生效")} children={children} tasks={tasks} exemptions={dashboard.requiredPenaltyExemptions || []} onSubmit={exemptRequiredPenalty} onRevoke={revokeRequiredPenaltyExemption} />
+            <section className="panel">
+              <h2>家庭合作目标</h2>
+              <p>{dashboard.familyGoal ? dashboard.familyGoal.title+" · 每周 "+dashboard.familyGoal.days+" 天" : "选择一项共同任务，同一天多人通过只算一天。"} 达标只庆祝，积分各自保留。</p>
+              <form className="stack compact" key={JSON.stringify(dashboard.familyGoal)} onSubmit={event=>{
+                event.preventDefault();
+                const data = new FormData(event.currentTarget);
+                void create("/tasks/family-goal",{taskId:data.get("taskId"),days:Number(data.get("days"))},"合作目标已保存");
+              }}>
+                <Field label="共同任务"><select name="taskId" required defaultValue={dashboard.familyGoal?.task_id || ""}>
+                  <option value="">请选择任务</option>
+                  {tasks.filter(t=>t.is_active!==0 && t.assignees?.length).map(t=><option key={t.id} value={t.id}>{t.title} · {children.filter(c=>t.assignees?.includes(c.id)).map(c=>c.display_name).join("、")}</option>)}
+                </select></Field>
+                <Field label="每周天数"><input name="days" required type="number" min="1" max="7" defaultValue={dashboard.familyGoal?.days || 5}/></Field>
+                <button className="secondary">保存目标</button>
+                {dashboard.familyGoal && <button type="button" className="secondary" onClick={()=>create("/tasks/family-goal",{taskId:null},"合作目标已关闭")}>关闭目标</button>}
+              </form>
+            </section>
             <SubmissionDeadlineExemptionPanel children={children} tasks={tasks} exemptions={dashboard.submissionDeadlineExemptions || []} onSubmit={exemptSubmissionDeadline} onRevoke={revokeSubmissionDeadlineExemption} />
           </div>
         </>
@@ -846,6 +911,7 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
 
       {(activeTab === "rules" || activeTab === "settings") && (
         <div className="settings-surface">
+          {activeTab==="settings" && <Delivery admin={me.role==="parent"}/>}
           {activeTab === "settings" && (
           <ConfigGroupsPanel
             groups={configGroups}
@@ -860,6 +926,8 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
           <section className={"panel setting-group " + (activeTab === "rules" ? "" : "is-hidden")}>
             <div className="panel-title"><Star /><h2>任务配置</h2><div className="actions"><button type="button" className="secondary" onClick={() => setCategoryDialogOpen(true)}><Star size={16} />任务分类设置</button></div></div>
             <details className="create-disclosure"><summary><Plus size={16} />新建任务</summary><CreateTask children={children} categories={categories} onCreate={(data) => create("/tasks", data, "任务已创建")} /></details>
+            <TaskDrafts kids={children} categories={categories} save={data=>create("/tasks/batch",data,"任务已创建")}/>
+            <Rotation tasks={tasks}/>
             {categoryDialogOpen && <EditDialog title="任务分类设置" icon={<Star />} onClose={() => setCategoryDialogOpen(false)}>
               <CategoryOverview
                 items={categories}
@@ -925,14 +993,16 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
               <Sparkles />
               <h2>AI 服务</h2>
             </div>
+            {queueStatus && <small role="status">{queueStatus}</small>}
             <form className="stack compact" onSubmit={async (event) => {
               event.preventDefault();
               const nextApiKey = aiDraftApiKeyValue;
               const nextImageApiKey = imageDraftApiKeyValue;
               await run(async () => {
-                const response = await api<Partial<ParentAiServiceStoredConfig>>("/parent/ai-service", {
+                const { refresh, ...response } = await api<Partial<ParentAiServiceStoredConfig> & { refresh: RefreshItem[] }>("/parent/ai-service", {
                   method: "PATCH",
                   body: JSON.stringify({
+                    nickname: draftAiConfig.nickname, hideFreeText: draftAiConfig.hideFreeText,
                     baseUrl: draftAiConfig.baseUrl,
                     apiKey: nextApiKey || undefined,
                     model: draftAiConfig.model,
@@ -972,8 +1042,34 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
                 };
                 storeSavedAiConfig(nextSaved);
                 syncAiDraft(nextSaved);
+                setRefreshError("");
+                setRefreshPlan(refresh || []);
               }, "AI 服务配置已保存");
             }}>
+              <div className="setting-section">
+                <h3>全家 AI 隐私</h3>
+                <Field label="全家共用的 AI 昵称（留空使用孩子显示名）">
+                  <input maxLength={32} value={draftAiConfig.nickname || ""} onChange={e => updateAiDraft({nickname:e.target.value})} />
+                </Field>
+                <label><input type="checkbox" checked={!!draftAiConfig.hideFreeText} onChange={e => updateAiDraft({hideFreeText:e.target.checked})} /> 隐藏自由文本，标题改用编号</label>
+                <details>
+                  <summary>查看发送清单与示例（当前草稿，不调用模型）</summary>
+                  <p>称呼使用{draftAiConfig.nickname || "孩子显示名"}。保存后生效，已发出的请求无法撤回。隐藏自由文本后，任务、分类、奖励等名称使用编号，年龄、性别和统计值仍可能发送。自定义提示词仍会发送，请检查其中的姓名和地点。</p>
+                  {[
+                    ["寄语", "年龄、性别、昨日任务与积分、奖惩统计、奖励、成就和活跃规则数量", draftAiConfig.prompt],
+                    ["周报", "年龄和性别占位符、周期、审核、任务、分类、必做、积分与余额、奖惩、奖励、成就、上期对比和规则数量",draftAiConfig.reportPrompt],
+                    ["月报", "年龄和性别占位符、周期、审核、任务、分类、必做、积分与余额、奖惩、奖励、成就、上期对比和规则数量",draftAiConfig.monthlyPrompt],
+                    ["漫画报告", "周期与上期对比、审核、任务、分类、必做、奖惩、奖励、积分与余额、成就",draftAiConfig.imagePrompt],
+                    ["清单图", "分类、任务、任务集、奖励条件、前置任务、成就、反馈条款、次数与分值",draftAiConfig.checklistImagePrompt],
+                    ["日程图", "时段、任务、分类、周期、次数与分值",draftAiConfig.scheduleImagePrompt]
+                  ].map(([name,fields,prompt],i) => <article className="mini-card" key={name}>
+                    <strong>{name} · {(i < 3 ? draftAiConfig.baseUrl : draftAiConfig.imageBaseUrl) || "地址未配置"}</strong>
+                    <span>{fields}{!draftAiConfig.hideFreeText && ["","、驳回说明","、驳回说明","、文字评语（可能先调用上述文本服务）","、任务集描述和补救条件","、计划正文"][i]}</span>
+                    <small>示例 · {draftAiConfig.hideFreeText ? "任务 1" : "阅读"} {["已通过","被驳回","被驳回","未达标","每日 5 分","16:00"][i]}</small>
+                    <small>自定义提示词 · {prompt || "未填写"}</small>
+                  </article>)}
+                </details>
+              </div>
               <div className="setting-section">
                 <h3>寄语与评语生成</h3>
                 <p className="muted">生成使用已保存配置，请先保存更改。</p>
@@ -1117,6 +1213,29 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
           onRefund={(ids) => void refundSelectedRewards(ids)}
         />
       )}
+      {refreshPlan.length > 0 && (
+        <EditDialog title="AI 设置已保存" icon={<Sparkles />} onClose={() => { if (!refreshing) setRefreshPlan([]); }}>
+          <div className="stack">
+            {refreshPlan.map(item => <div key={item.type}>{({ greeting: "今日寄语", report_weekly: "周报评语", report_monthly: "月报评语" })[item.type]} · {item.period} · {item.children.length} 名孩子</div>)}
+            <p>预计调用 AI 服务 {refreshPlan.reduce((sum,item) => sum + item.children.length,0)} 次，可能收费。等待定时任务可能要到下一周期才会生成新内容。</p>
+            {refreshError && <p role="alert">{refreshError}</p>}
+            <div className="actions">
+              <button className="secondary" disabled={refreshing} onClick={() => setRefreshPlan([])}>等待定时任务</button>
+              <button className="primary" disabled={refreshing} onClick={async () => {
+                setRefreshing(true);
+                try {
+                  const result = await api<{ queued: number; refresh?: RefreshItem[] }>("/parent/ai-service/refresh", { method: "POST", body: JSON.stringify({ refresh: refreshPlan }) });
+                  setRefreshPlan(result.refresh || []);
+                  if (result.refresh) setRefreshError("刷新范围已变化，请重新确认。");
+                  else setMessage(result.queued ? `已加入 ${result.queued} 项生成任务` : "已排队或已有最新内容");
+                } catch (err) {
+                  setRefreshError(err instanceof Error ? err.message : "加入刷新队列失败，请重试");
+                } finally { setRefreshing(false); }
+              }}>{refreshing ? "正在提交…" : "立即刷新"}</button>
+            </div>
+          </div>
+        </EditDialog>
+      )}
       {feedbackChild && (
         <FeedbackRecallDialog
           child={feedbackChild}
@@ -1211,11 +1330,66 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
   );
 }
 
-export function ReviewPanel({ title, items, empty, approve, reject }: { title: string; items: any[]; empty: string; approve: (id: string, completionLabel?: string) => void; reject: (id: string) => void }) {
+const scenes = {
+  "放学后":["整理书包","阅读","选一次家庭游戏"],
+  "起床":["整理床铺","洗漱","选一首早餐音乐"],
+  "阅读":["读一章书","分享一个故事","挑一本新书"],
+  "家务":["擦桌子","整理玩具","一起玩桌游"]
+};
+function Starter({ kids, onSave }: { kids:Child[]; onSave:(data:Record<string,unknown>)=>Promise<boolean> }) {
+  const [token,setToken]=useState("");
+  const [scene,setScene]=useState<keyof typeof scenes>("放学后");
+  const [names,setNames]=useState(scenes[scene]);
+  const [scores,setScores]=useState([3,5,8]);
+  const [busy,setBusy]=useState(false);
+  const append=kids.length>0;
+  if(!token) return <button className="secondary" onClick={()=>{setScene("放学后");setNames(scenes["放学后"]);setScores([3,5,8]);setToken(Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join(""))}}>{append?"追加起步模板":"新家庭起步 · 放学后"}</button>;
+  return <form className="panel stack" onSubmit={async e=>{
+    e.preventDefault();
+    if(busy)return;
+    const data=Object.fromEntries(new FormData(e.currentTarget));
+    setBusy(true);
+    try{if(await onSave({...data,token,scene,names,scores}))setToken("")}finally{setBusy(false)}
+  }}>
+    <fieldset className="stack" disabled={busy}>
+      <legend>{append?"为孩子追加规则":"创建第一个孩子"}</legend>
+      {append?<label>选择孩子<select name="childId">{kids.map(k=><option key={k.id} value={k.id}>{k.display_name}</option>)}</select></label>:
+        Object.entries({displayName:"孩子显示名",username:"登录账号",password:"登录密码"}).map(([key,label])=>
+          <Field key={key} label={label}><input required name={key} maxLength={128} type={key==="password"?"password":"text"}/></Field>)}
+      <label>选择场景<select value={scene} onChange={e=>{
+        const next=e.target.value as keyof typeof scenes;
+        setScene(next);setNames(scenes[next]);setScores([3,5,8]);
+      }}>{Object.keys(scenes).map(name=><option key={name}>{name}</option>)}</select></label>
+      {names.map((name,i)=><div className="form-grid" key={i}>
+        <Field label={["每日任务一","每日任务二","奖励"][i]}><input required maxLength={100} value={name} onChange={e=>setNames(names.map((n,j)=>i===j?e.target.value:n))}/></Field>
+        <Field label={i===2?"兑换所需积分":"通过所得积分"}><input required type="number" min="0" max="999999" value={scores[i]} onChange={e=>setScores(scores.map((n,j)=>i===j?Number(e.target.value):n))}/></Field>
+      </div>)}
+      <div className="mini-card"><strong>今日预览 · 每日各一次</strong>
+        <span>{names[0]} +{scores[0]} 分 · {names[1]} +{scores[1]} 分</span>
+        <span>{names[2]} · {scores[2]} 分{scores[2]>scores[0]+scores[1]?"（一天所得不足）":""}</span>
+        <small>新规则不开启扣分和任务集，保留现有配置。</small>
+      </div>
+      <div className="actions"><button type="button" className="secondary" onClick={()=>setToken("")}>取消</button>
+      <button className="primary">{append?"确认追加":"确认创建账号和规则"}</button></div>
+    </fieldset>
+  </form>;
+}
+
+export function ReviewPanel({ target, onLocated, title, items, empty, approve, reject }: { target?: string; onLocated?: () => void; title: string; items: any[]; empty: string; approve: (id: string, completionLabel?: string) => void; reject: (id: string, note: string) => void }) {
   const groups = [...new Map(items.map((item) => [item.child_id, { id: item.child_id, name: item.child_name }])).values()];
   const [activeChildId, setActiveChildId] = useState("");
   const [completionLabels, setCompletionLabels] = useState<Record<string, string>>({});
   const selected = activeChildId && groups.some((child) => child.id === activeChildId) ? activeChildId : groups[0]?.id || "";
+  useEffect(() => {
+    if (!target) return;
+    const item = items.find(row => row.id === target);
+    if (!item) return;
+    if (item.child_id !== selected) { setActiveChildId(item.child_id); return; }
+    const node = document.getElementById("review-" + target);
+    node?.scrollIntoView?.({block:"center"});
+    (node?.querySelector("select") || node)?.focus();
+    onLocated?.();
+  }, [target, selected, items]);
   const visible = selected ? items.filter((item) => item.child_id === selected) : items;
   return (
     <section className="panel">
@@ -1229,26 +1403,25 @@ export function ReviewPanel({ title, items, empty, approve, reject }: { title: s
           visible.map((item: any) => {
             const standards = parseCompletionStandards(item);
             const needsCompletion = item.grading_mode === "completion" && standards.length > 0;
-            const completionLabel = completionLabels[item.id] || standards[0]?.label || "";
+            const completionLabel = completionLabels[item.id] || "";
             return (
-              <article className="row" key={item.id}>
+              <article id={"review-" + item.id} tabIndex={-1} className="row" key={item.id}>
                 <div>
                   <strong>{item.title}</strong>
-                  <span>{item.child_name} · {item.period_key}{item.task_set_title ? ` · 任务集：${item.task_set_title}${item.taskSetProgress ? `（下一轮 ${item.taskSetProgress.approved}/${item.taskSetProgress.total} 已通过）` : ""}` : ""}{needsCompletion ? " · 完成程度给分" : ` · ${item.points || 0}分`}</span>
-                  {item.task_set_title && <small>通过本项不会单独加分，凑齐全部子任务后统一结算。</small>}
+                  <span>{item.child_name} · {item.period_key}{item.task_set_title ? ` · 任务集：${item.task_set_title}${item.taskSetProgress ? `（${item.taskSetProgress.mode === "window" ? item.taskSetProgress.cycleKey : "下一轮"} ${item.taskSetProgress.total ? (item.taskSetProgress.completed ?? item.taskSetProgress.approved)+"/"+item.taskSetProgress.total+" 已通过" : "无有效要求"}）` : ""}` : ""}{needsCompletion ? " · 完成程度给分" : ` · ${item.points || 0}分`}</span>
+                  {item.task_set_title && <small>{item.taskSetProgress?.mode === "window" ? "周期结束且审核完毕后统一结算，未达标由家长决定。" : "凑齐全部子任务后逐轮结算。"}</small>}
                   {needsCompletion && (
-                    <select value={completionLabel} onChange={(e) => setCompletionLabels({ ...completionLabels, [item.id]: e.target.value })}>
+                    <select aria-label="完成程度" value={completionLabel} onChange={(e) => setCompletionLabels({ ...completionLabels, [item.id]: e.target.value })}>
+                      <option value="">请选择完成程度</option>
                       {standards.map((standard) => <option key={standard.label} value={standard.label}>{standard.label} · {standard.points}分</option>)}
                     </select>
                   )}
                 </div>
                 <div className="actions">
-                  <button className="icon good" title="通过" onClick={() => approve(item.id, needsCompletion ? completionLabel : undefined)}>
+                  <button className="icon good" title="通过" disabled={needsCompletion && !completionLabel} onClick={() => approve(item.id, needsCompletion ? completionLabel : undefined)}>
                     <Check size={18} />
                   </button>
-                  <button className="icon danger" title="驳回" onClick={() => reject(item.id)}>
-                    <Trash2 size={18} />
-                  </button>
+                  <RejectButton onReject={note => reject(item.id,note)} />
                 </div>
               </article>
             );
@@ -1366,7 +1539,39 @@ export function PraiseCriticismPanel({ children, templates, onSubmit, remedyItem
   );
 }
 
-export function RequiredPenaltyExemptionPanel({ children, tasks, exemptions = [], onSubmit, onRevoke }: { children: Child[]; tasks: Task[]; exemptions?: { childId: string; taskId: string }[]; onSubmit: (data: { childId: string; taskId: string }) => void; onRevoke: (data: { childId: string; taskId: string }) => void }) {
+type DailyPreview = {
+  childId: string;
+  date: string;
+  rows: {id:string; title:string; existing:string|null; required_penalty_points:number; setTitle:string|null}[];
+};
+
+function DailyBatch({childId,onConfirm}:{childId:string;onConfirm:(preview:DailyPreview)=>void}) {
+  const [preview,setPreview] = useState<DailyPreview|null>(null);
+  const [error,setError] = useState("");
+  const [loading,setLoading] = useState(false);
+  async function loadPreview() {
+    setLoading(true);
+    setError("");
+    try {
+      setPreview(await api<DailyPreview>("/tasks/daily-exemptions",{method:"POST",body:JSON.stringify({childId})}));
+    } catch (err) { setError(err instanceof Error ? err.message : "预览失败"); }
+    finally { setLoading(false); }
+  }
+  if (!preview) return <>
+    <button type="button" className="secondary" disabled={loading || !childId} onClick={loadPreview}>预览今日批量免扣</button>
+    {error && <span role="alert">{error}</span>}
+  </>;
+  const count = preview.rows.filter(t=>!t.existing).length;
+  return <section className="stack" aria-label="批量免扣预览">
+    <strong>{preview.date} · 仅免扣，不算完成，不解除截止。可在当日逐项撤销。</strong>
+    <ul>{preview.rows.map(t=><li key={t.id}>{t.title} · {t.existing ? "已豁免，保持不变" : "免扣 "+t.required_penalty_points+" 分"}
+      {t.setTitle && <strong> · 仍需满足任务集「{t.setTitle}」</strong>}</li>)}</ul>
+    <button type="button" className="primary" disabled={!count} onClick={()=>{setPreview(null);onConfirm(preview)}}>确认免扣 {count} 项</button>
+    <button type="button" className="secondary" onClick={()=>setPreview(null)}>取消</button>
+  </section>;
+}
+
+export function RequiredPenaltyExemptionPanel({ onBatch, children, tasks, exemptions = [], onSubmit, onRevoke }: { onBatch?: (preview:DailyPreview)=>void; children: Child[]; tasks: Task[]; exemptions?: { childId: string; taskId: string; periodKey?: string }[]; onSubmit: (data: { childId: string; taskId: string }) => void; onRevoke: (data: { childId: string; taskId: string; periodKey?: string }) => void }) {
   const [data, setData] = useState({ childId: "", taskId: "" });
   const childId = data.childId || children[0]?.id || "";
   const requiredTasks = tasks.filter((task) => Number(task.is_required || 0) === 1 && task.is_active !== 0 && (task.assignees || []).includes(childId));
@@ -1383,6 +1588,7 @@ export function RequiredPenaltyExemptionPanel({ children, tasks, exemptions = []
               {children.map((child) => <option key={child.id} value={child.id}>{child.display_name}</option>)}
             </select>
           </Field>
+          {onBatch && <DailyBatch key={childId} childId={childId} onConfirm={onBatch} />}
           <Field label="必做任务">
             <select value={taskId} onChange={(e) => setData({ ...data, taskId: e.target.value })} disabled={!requiredTasks.length}>
               <option value="">请选择本周期豁免任务</option>
@@ -1391,7 +1597,7 @@ export function RequiredPenaltyExemptionPanel({ children, tasks, exemptions = []
           </Field>
           {!requiredTasks.length && <Empty text="该孩子暂无可豁免的必做任务" />}
           {selectedExempted && <span className="exempted-tag">已豁免</span>}
-          {selectedExempted ? <button type="button" className="secondary" disabled={!taskId} onClick={() => onRevoke({ childId, taskId })}><RotateCcw size={18} />撤销豁免</button> : <button className="secondary" disabled={!taskId}><BadgeCheck size={18} />豁免本周期</button>}
+          {selectedExempted ? <button type="button" className="secondary" disabled={!taskId} onClick={() => onRevoke({ childId, taskId, periodKey:exemptions.find(e=>e.childId===childId && e.taskId===taskId)?.periodKey })}><RotateCcw size={18} />撤销豁免</button> : <button className="secondary" disabled={!taskId}><BadgeCheck size={18} />豁免本周期</button>}
         </form>
       )}
     </section>
@@ -1447,10 +1653,10 @@ export function RefundRewardDialog({ child, rows, onRefund, onClose }: { child: 
         <div className="list scroll-list refund-list">
           {rows.length ? rows.map((item) => (
             <label className="row selectable-row" key={item.id}>
-              <input type="checkbox" checked={selected.includes(item.id)} onChange={(event) => toggle(item.id, event.target.checked)} />
+              <input type="checkbox" disabled={item.cost_points==null} checked={selected.includes(item.id)} onChange={(event) => toggle(item.id, event.target.checked)} />
               <div>
                 <strong>{rewardDisplayTitle(item)}</strong>
-                <span>{item.redeemed_at ? `${formatTime(item.redeemed_at)} 已核销` : "已核销"} · {item.cost_points}积分</span>
+                <span>{item.redeemed_at ? `${formatTime(item.redeemed_at)} 已核销` : "已核销"} · {item.cost_points==null?"实扣金额未知":item.cost_points+"积分"}</span>
               </div>
             </label>
           )) : <Empty text="该孩子没有已核销且可退还的奖励" />}
@@ -1827,7 +2033,9 @@ export function CreateTask({ children, categories, onCreate }: { children: Child
 
 function TaskSetForm({ item, tasks, children, onSave, onCancel }: { item?: TaskSet; tasks: Task[]; children: Child[]; onSave: (data: any) => void; onCancel?: () => void }) {
   const [data, setData] = useState(() => ({ title: item?.title || "", description: item?.description || "", iconValue: item?.icon_value || "🧩", isActive: item?.is_active !== 0, taskIds: item?.taskIds || [] as string[], settlementMode: "window", windowType: ["daily", "weekly", "monthly"].includes(item?.windowType || item?.window_type) ? item?.windowType || item?.window_type : "daily" }));
-  const permittedPeriods = data.windowType === "daily" ? ["daily"] : data.windowType === "weekly" ? ["daily", "weekly"] : ["daily", "weekly", "monthly"];
+  const locked = item?.hasOpenProgress;
+  const legacy = item?.settlementMode === "round" || item?.windowType === "custom";
+  const permittedPeriods = legacy ? null : data.windowType === "daily" ? ["daily"] : data.windowType === "weekly" ? ["daily", "weekly"] : ["daily", "weekly", "monthly"];
   const selectable = tasks.filter((task) => task.is_active !== 0 && task.point_type === "earn" && (!task.taskSetId || task.taskSetId === item?.id) && (!permittedPeriods || permittedPeriods.includes(task.period)));
   const selectedTasks = selectable.filter((task) => data.taskIds.includes(task.id));
   const eligible = children.filter((child) => selectedTasks.length && selectedTasks.every((task) => (task.assignees || []).includes(child.id)));
@@ -1838,13 +2046,14 @@ function TaskSetForm({ item, tasks, children, onSave, onCancel }: { item?: TaskS
   }, { min: 0, max: 0 });
   function toggleTask(taskId: string) { setData((current) => ({ ...current, taskIds: current.taskIds.includes(taskId) ? current.taskIds.filter((id) => id !== taskId) : [...current.taskIds, taskId] })); }
   return (
-    <form className="stack" onSubmit={(event) => { event.preventDefault(); onSave({ ...data, iconType: "emoji" }); }}>
+    <form className="stack" onSubmit={(event) => { event.preventDefault(); onSave({ ...data, iconType: "emoji", ...(item && (item.settlementMode === "round" || item.windowType === "custom") ? { settlementMode: item.settlementMode, windowType: item.window_type } : {}) }); }}>
       <Field label="任务集标题"><input required value={data.title} onChange={(e) => setData({ ...data, title: e.target.value })} /></Field>
       <Field label="说明"><textarea value={data.description} onChange={(e) => setData({ ...data, description: e.target.value })} /></Field>
-      <Field label="任务集周期"><select value={data.windowType} onChange={(e) => { const windowType = e.target.value; const allowed = windowType === "daily" ? ["daily"] : windowType === "weekly" ? ["daily", "weekly"] : ["daily", "weekly", "monthly"]; setData({ ...data, windowType, taskIds: data.taskIds.filter((taskId) => tasks.find((task) => task.id === taskId && allowed.includes(task.period))) }); }}><option value="daily">每日</option><option value="weekly">每周</option><option value="monthly">每月</option></select></Field>
-      <small>子任务按自身可做星期、周期和必做次数计入目标；全部审核通过后立即结算。</small>
-      <Field group label="子任务（至少一项）"><div className="stack compact task-set-member-list">{selectable.map((task) => <label className="toggle" key={task.id}><input type="checkbox" checked={data.taskIds.includes(task.id)} onChange={() => toggleTask(task.id)} /><span>{task.title} · {formatPeriod(task.period)}</span></label>)}</div></Field>
-      <small>共同适用：{eligible.length ? eligible.map((child) => child.display_name).join("、") : "暂无"} · 每轮 {totals.min}{totals.max !== totals.min ? `-${totals.max}` : ""} 积分</small>
+      {locked && <small role="status">有未结算进度，暂不能更换成员、周期或解散。可修改名称、说明和图标。</small>}
+      {legacy ? <small>{item?.settlementMode === "round" ? "旧版逐轮结算" : "旧版指定日期窗"}</small> : <Field label="任务集周期"><select disabled={locked} value={data.windowType} onChange={(e) => { const windowType = e.target.value; const allowed = windowType === "daily" ? ["daily"] : windowType === "weekly" ? ["daily", "weekly"] : ["daily", "weekly", "monthly"]; setData({ ...data, windowType, taskIds: data.taskIds.filter((taskId) => tasks.find((task) => task.id === taskId && allowed.includes(task.period))) }); }}><option value="daily">每日</option><option value="weekly">每周</option><option value="monthly">每月</option></select></Field>}
+      {!legacy && <small>子任务按自身可做星期、周期和必做次数计入目标；周期结束且审核完毕后统一结算，未达标由家长决定补发或作废。</small>}
+      <Field group label="子任务（至少一项）"><div className="stack compact task-set-member-list">{selectable.map((task) => <label className="toggle" key={task.id}><input type="checkbox" disabled={locked} checked={data.taskIds.includes(task.id)} onChange={() => toggleTask(task.id)} /><span>{task.title} · {formatPeriod(task.period)}</span></label>)}</div></Field>
+      <small>共同适用：{eligible.length ? eligible.map((child) => child.display_name).join("、") : "暂无"} · 成员各一次合计 {totals.min}{totals.max !== totals.min ? `-${totals.max}` : ""} 积分</small>
       <Field label="符号"><EmojiSelect value={data.iconValue} onChange={(iconValue) => setData({ ...data, iconValue })} /></Field>
       <Toggle label="启用任务集" checked={data.isActive} onChange={(isActive) => setData({ ...data, isActive })} />
       <div className="actions"><button className="primary">保存任务集</button>{onCancel && <button type="button" className="secondary" onClick={onCancel}>取消</button>}</div>
@@ -1852,7 +2061,7 @@ function TaskSetForm({ item, tasks, children, onSave, onCancel }: { item?: TaskS
   );
 }
 
-function TaskSetsPanel({ taskSets, tasks, children, onCreate, onUpdate, onDelete }: { taskSets: TaskSet[]; tasks: Task[]; children: Child[]; onCreate: (data: any) => void; onUpdate: (item: TaskSet, data: any) => void; onDelete: (item: TaskSet) => void }) {
+function TaskSetsPanel({ taskSets, tasks, children, onCreate, onUpdate, onDelete }: { taskSets: TaskSet[]; tasks: Task[]; children: Child[]; onCreate: (data: any) => void; onUpdate: (item: TaskSet, data: any) => Promise<boolean>; onDelete: (item: TaskSet) => void }) {
   const [editing, setEditing] = useState<TaskSet | null>(null);
   return (
     <section className="panel">
@@ -1860,11 +2069,11 @@ function TaskSetsPanel({ taskSets, tasks, children, onCreate, onUpdate, onDelete
       <details className="create-disclosure"><summary>新增任务集</summary><TaskSetForm tasks={tasks} children={children} onSave={onCreate} /></details>
       <div className="list config-list scroll-list">
         {taskSets.length ? taskSets.map((set) => <article className="row config-row" key={set.id}>
-          <div className="config-main">{icon(set.icon_type, set.icon_value, set.title)}<div><strong>{set.title}</strong>{set.description && <span>{set.description}</span>}<small>{set.windowType === "daily" ? "每日目标" : set.windowType === "weekly" ? "每周目标" : set.windowType === "monthly" ? "每月目标" : "旧版任务集（请编辑后选择周期）"} · {set.members.map((member: any) => member.title).join(" + ")} · {set.minPoints}{set.maxPoints !== set.minPoints ? `-${set.maxPoints}` : ""}分 · {set.eligibleChildIds.length}名儿童{set.is_active === 0 ? " · 已停用" : ""}</small></div></div>
-          <div className="actions"><button className="secondary" onClick={() => setEditing(set)}><Edit3 size={16} />编辑</button><button className="icon danger" title="解散" onClick={() => onDelete(set)}><Trash2 size={18} /></button></div>
-        </article>) : <Empty text="可把两个或更多任务组合为一次性结算的任务集" />}
+          <div className="config-main">{icon(set.icon_type, set.icon_value, set.title)}<div><strong>{set.title}</strong>{set.description && <span>{set.description}</span>}<small>{set.settlementMode === "round" ? "旧版逐轮结算" : set.windowType === "daily" ? "每日目标" : set.windowType === "weekly" ? "每周目标" : set.windowType === "monthly" ? "每月目标" : "旧版任务集"} · {set.members.map((member: any) => member.title).join(" + ")} · {set.minPoints}{set.maxPoints !== set.minPoints ? `-${set.maxPoints}` : ""}分 · {set.eligibleChildIds.length}名儿童{set.is_active === 0 ? " · 已停用" : ""}</small></div></div>
+          <div className="actions"><button className="secondary" onClick={() => setEditing(set)}><Edit3 size={16} />编辑</button><button className="icon danger" disabled={set.hasOpenProgress} title={set.hasOpenProgress ? "有未结算进度，暂不能解散" : "解散"} onClick={() => onDelete(set)}><Trash2 size={18} /></button></div>
+        </article>) : <Empty text="可将任务组合为按周期结算的任务集" />}
       </div>
-      {editing && <EditDialog title="编辑任务集" icon={<Users />} onClose={() => setEditing(null)}><TaskSetForm item={editing} tasks={tasks} children={children} onSave={(data) => { onUpdate(editing, data); setEditing(null); }} onCancel={() => setEditing(null)} /></EditDialog>}
+      {editing && <EditDialog title="编辑任务集" icon={<Users />} onClose={() => setEditing(null)}><TaskSetForm item={editing} tasks={tasks} children={children} onSave={async (data) => { if (await onUpdate(editing, data)) setEditing(null); }} onCancel={() => setEditing(null)} /></EditDialog>}
     </section>
   );
 }

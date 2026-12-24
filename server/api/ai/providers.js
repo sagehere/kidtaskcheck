@@ -125,6 +125,13 @@ export async function listModels(baseUrl, apiKey) {
     return [];
 }
 
+async function checkPrivacy(env, config) {
+    if (!config.parentId) return;
+    const row = await env.DB.prepare("SELECT privacy_json FROM parent_ai_service_settings WHERE parent_id=?").bind(config.parentId).first();
+    if (!row || (JSON.parse(row.privacy_json).version || "") !== config.privacyVersion)
+        throw new AiProviderError("家庭隐私设置已变更，请重新生成", {code:"AI_PRIVACY_CHANGED", retryable:false});
+}
+
 export async function callParentAiService(env, prompt, config, options = {}) {
     const baseUrl = config?.baseUrl || "";
     const apiKey = config?.apiKey || "";
@@ -148,6 +155,7 @@ export async function callParentAiService(env, prompt, config, options = {}) {
             const endpoint = `${apiBase(baseUrl)}${provider.chatEndpoint}`;
             const messages = [{ role: "user", content: prompt }];
             const terra = official && model === "gpt-6.1-terra";
+            await checkPrivacy(env, config);
             const resp = await fetch(endpoint, {
                 method: "POST",
                 headers: provider.chatHeaders(apiKey),
@@ -160,6 +168,7 @@ export async function callParentAiService(env, prompt, config, options = {}) {
                 throw await responseError(resp, apiKey, "AI service");
             }
             const data = await resp.json();
+            await checkPrivacy(env, config);
             const choice = data?.choices?.[0];
             if (choice?.finish_reason === "length") throw new AiProviderError("AI 输出达到 token 上限，请缩短提示词或报告内容", { code: "AI_OUTPUT_LIMIT", retryable: false });
             if (choice?.message?.refusal || choice?.finish_reason === "content_filter") throw new AiProviderError("AI 拒绝生成本次内容", { code: "AI_REFUSAL", retryable: false });
@@ -230,6 +239,7 @@ export async function callParentImageService(env, prompt, config) {
     try {
         const official = officialOpenAI(baseUrl);
         const endpoint = `${apiBase(baseUrl)}/images/generations`;
+        await checkPrivacy(env, config);
         const resp = await fetch(endpoint, {
             method: "POST",
             headers: {

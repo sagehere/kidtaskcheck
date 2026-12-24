@@ -7,7 +7,7 @@ export type Child = { id: string; username: string; display_name: string; status
 export type Gallery = { id: string; name: string; url: string; usage: string };
 export type Category = { id: string; name: string; icon_type: string; icon_value: string; is_system: number };
 export type Task = Record<string, any> & { assignees?: string[] };
-export type TaskSet = Record<string, any> & { id: string; title: string; description: string; taskIds: string[]; members: any[]; eligibleChildIds: string[]; minPoints: number; maxPoints: number };
+export type TaskSet = Record<string, any> & { id: string; title: string; description: string; taskIds: string[]; members: any[]; eligibleChildIds: string[]; minPoints: number; maxPoints: number; hasOpenProgress?: boolean };
 export type Reward = Record<string, any> & { assignees?: string[] };
 export type FeedbackTemplate = Record<string, any> & { id: string; kind: "praise" | "criticism"; title: string; description: string; points: number; icon_type: string; icon_value: string; is_active: number; is_remediable?: number; remedy_condition?: string; remedy_points?: number; remedy_deadline_hours?: number };
 export type ConfigGroupSummary = { id: string; name: string; is_active: number; activated_at?: string | null; created_at: string; updated_at: string; summary: { categories: number; tasks: number; taskSets?: number; rewards: number; achievements: number; feedbackTemplates: number }; applied?: Record<string, number> };
@@ -105,6 +105,8 @@ export type EmojiSource = {
 export type EmojiOption = { emoji: string; name: string; shortNames: string[]; category: string; sortOrder: number; search: string; rank: number };
 
 export type AiServiceConfig = {
+  nickname?: string;
+  hideFreeText?: boolean;
   baseUrl: string;
   model: string;
   prompt: string;

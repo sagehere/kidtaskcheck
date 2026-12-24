@@ -2428,6 +2428,23 @@ button:disabled {
   }
 }
 
+.round-view {
+  max-width: 36rem;
+  margin: 1rem auto;
+  overflow-wrap: anywhere;
+}
+.round-view .actions, .task-card .actions, .task-wall-title {
+  flex-wrap: wrap;
+}
+.task-card summary {
+  cursor: pointer;
+  padding: 6px 0;
+}
+.task-card:focus, .round-view h3:focus {
+  outline: 3px solid #28766b;
+  outline-offset: 2px;
+}
+
 .task-wall-title {
   display: flex;
   align-items: center;

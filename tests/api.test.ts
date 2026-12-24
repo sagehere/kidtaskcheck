@@ -1,3 +1,5 @@
+import { textTargets } from "../server/api/ai/queue.js";
+import { getParentAiServiceConfig } from "../server/api/ai/cache.js";
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { resetTestEnv } from "./helpers/setup";
 import { handleAuthRoutes } from "../server/api/routes/auth.js";
@@ -935,6 +937,56 @@ describe("Parent AI Service Validation", () => {
     expect(r!.status).toBe(502);
     expect((await r!.json()).error.message).toContain("401");
   });
+  it("only queues confirmed text changes, retains stale content and rejects stale previews", async () => {
+    const actor = { type: "user", role: "parent", id: parentId };
+    const childId = await seedAiChild();
+    await seedAiChild();
+    await seedAiChild(0);
+    const chat = stubChat("original");
+    async function send(suffix: string, input: any) {
+      const path = "/parent/ai-service" + suffix;
+      const method = suffix ? "POST" : "PATCH";
+      const result = await safe(handleParentRoutes,path,method,makeRequest(method,path,input),env,actor);
+      return (await result!.json()) as any;
+    }
+    const settings = { baseUrl:"https://api.example.com/v1", model:"model-a", prompt:"hello", apiKey:"test" };
+    async function counts() {
+      const path = "/parent/ai-service/refresh";
+      const result = await safe(handleParentRoutes,path,"GET",makeRequest("GET",path),env,actor);
+      return (await result!.json() as any).data;
+    }
+    const { refresh } = (await send("",settings)).data;
+    expect(refresh.map((r:any) => r.children.length)).toEqual([2,2,2]);
+    expect((await send("",{apiKey:"replacement"})).data.refresh).toEqual([]);
+    expect(env.DB.prepare("SELECT COUNT(*) n FROM ai_generation_queue").first().n).toBe(0);
+    expect((await send("/refresh",{refresh})).data.queued).toBe(6);
+    expect((await send("/refresh",{refresh})).data.queued).toBe(0);
+    expect(await counts()).toEqual({pending:6});
+    expect(chat).not.toHaveBeenCalled();
+    expect((await processAiGenerationQueue(env)).completed).toBe(6);
+    expect(await counts()).toEqual({completed:6});
+    const oldPreview = (await send("/preview",{childId,type:"weeklyReport"})).data;
+    const weekly = (await send("",{reportPrompt:"updated weekly"})).data.refresh;
+    expect(weekly.map((r:any) => r.type)).toEqual(["report_weekly"]);
+    expect((await send("/preview/cache",{childId,type:"weeklyReport",...oldPreview})).error.code).toBe("PREVIEW_EXPIRED");
+    const report = async () => {
+      const path = `/children/${childId}/report`;
+      const req = makeRequest("GET",path+"?period=weekly");
+      return (await safe(handleParentRoutes,path,"GET",req,env,actor,new URL(req.url)))!.text();
+    };
+    expect(await report()).toContain("【等待更新】original");
+    expect((await send("/refresh",{refresh:weekly})).data.queued).toBe(2);
+    stubChat("【审核】updated");
+    expect((await processAiGenerationQueue(env)).completed).toBe(2);
+    expect(await report()).toContain("updated");
+    expect(await report()).toContain("核对审核依据");
+    expect(await report()).not.toContain("【等待更新】");
+    const changed = (await send("",{model:"model-b"})).data.refresh;
+    expect(changed).toHaveLength(3);
+    const dashboard = await safe(handleChildRoutes,"/dashboard/child","GET",makeRequest("GET","/dashboard/child"),env,{role:"child",type:"child",id:childId,parent_id:parentId});
+    expect((await dashboard!.json() as any).data).toMatchObject({aiGreeting:"original",aiRefreshPending:true});
+    expect((await send("/refresh",{refresh:weekly})).error.code).toBe("REFRESH_CHANGED");
+  });
   it("previews AI content without writing caches", async () => {
     const actor = { type: "user", role: "parent", id: parentId };
     const childId = await seedAiChild(1);
@@ -953,7 +1005,7 @@ describe("Parent AI Service Validation", () => {
     const childId = await seedAiChild(1);
     await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test", reportPrompt: "report prompt" }), env, actor);
     const text = "Cached weekly commentary";
-    const r = await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId, type: "weeklyReport", text }), env, actor);
+    const r = await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId, type: "weeklyReport", text, target: { ...textTargets(await getParentAiServiceConfig(env,parentId),480)[1], childId } }), env, actor);
     expect(r!.status).toBe(200);
     const rows = env.DB.prepare("SELECT * FROM ai_report_commentaries").all().results as any[];
     expect(rows.length).toBe(1);
@@ -966,7 +1018,7 @@ describe("Parent AI Service Validation", () => {
     const childId = await seedAiChild(1);
     await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test" }), env, actor);
     const text = "Cached greeting text";
-    const r = await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId, type: "greeting", text }), env, actor);
+    const r = await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId, type: "greeting", text, target: { ...textTargets(await getParentAiServiceConfig(env,parentId),480)[0], childId } }), env, actor);
     expect(r!.status).toBe(200);
     const rows = env.DB.prepare("SELECT * FROM ai_child_greetings").all().results as any[];
     expect(rows.length).toBe(1);
@@ -978,7 +1030,7 @@ describe("Parent AI Service Validation", () => {
     const childId = await seedAiChild(1);
     await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test" }), env, actor);
     const text = "你".repeat(220);
-    await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId, type: "greeting", text }), env, actor);
+    await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId, type: "greeting", text, target: { ...textTargets(await getParentAiServiceConfig(env,parentId),480)[0], childId } }), env, actor);
     const childActor = { type: "child", role: "child", id: childId, parent_id: parentId, displayName: "AI Child" };
     const res = await safe(handleChildRoutes, "/dashboard/child-summary", "GET", makeRequest("GET", "/dashboard/child-summary"), env, childActor);
     expect(res!.status).toBe(200);
@@ -990,7 +1042,7 @@ describe("Parent AI Service Validation", () => {
     const childId = await seedAiChild(1);
     await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test", monthlyPrompt: "monthly prompt" }), env, actor);
     const text = "Cached monthly commentary";
-    const r = await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId, type: "monthlyReport", text }), env, actor);
+    const r = await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId, type: "monthlyReport", text, target: { ...textTargets(await getParentAiServiceConfig(env,parentId),480)[2], childId } }), env, actor);
     expect(r!.status).toBe(200);
     const rows = env.DB.prepare("SELECT * FROM ai_report_commentaries").all().results as any[];
     expect(rows.length).toBe(1);

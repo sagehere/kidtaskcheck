@@ -9,6 +9,10 @@
     "preview": "vite preview --config vite.config.mjs --configLoader native",
     "preview:static": "node scripts/static-server.mjs",
     "test": "vitest run --config vite.config.mjs --configLoader runner",
+    "sync:domain": "node scripts/sync-domain.mjs",
+    "check:domain": "node scripts/sync-domain.mjs --check",
+    "build:emoji": "node scripts/build-emoji-data.mjs",
+    "check:server": "find server scripts -type f \\( -name '*.js' -o -name '*.mjs' \\) -exec node --check {} +",
     "server": "node server/index.mjs",
     "scheduler": "node server/scheduler.mjs",
     "deploy": "docker compose pull && docker compose up -d",
@@ -19,17 +23,17 @@
     "db:compact": "node scripts/sqlite-compact.mjs"
   },
   "dependencies": {
-    "@vitejs/plugin-react": "^5.0.0",
-    "emoji-datasource": "^16.0.0",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "vite": "^6.0.0"
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
     "@types/react": "^19.2.15",
     "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.0.0",
+    "emoji-datasource": "^16.0.0",
     "typescript": "^5.8.0",
+    "vite": "^6.0.0",
     "vitest": "^3.0.0"
   }
 }

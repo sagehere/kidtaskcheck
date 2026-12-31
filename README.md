@@ -40,14 +40,16 @@ services:
     image: ${KIDTASK_IMAGE:-ghcr.io/sagehere/kidtaskcheck:latest}
     restart: unless-stopped
     ports:
-      - "100:3000"
+      - "${APP_PORT:-3000}:3000"
     environment:
       ENVIRONMENT: production
-      ADMIN_USERNAME: admin
-      ADMIN_PASSWORD: change-me-admin-password
-      APP_URL: https://your-domain.com
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD must be set}
+      APP_URL: ${APP_URL:-https://your-domain.com}
       DATABASE_PATH: /app/data/taskcheck.sqlite
       ENABLE_BUILTIN_SCHEDULER: "true"
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-}
     volumes:
       - ./data:/app/data
     healthcheck:
@@ -69,20 +71,22 @@ services:
 
 ### 3. 修改必须修改的配置
 
-第一次启动前，必须修改这些值。
+第一次启动前，建议在同目录创建 `.env`（或直接填写环境变量）并配置这些值：
 
 | 配置项 | 是否必须修改 | 怎么填 |
 |---|---|---|
-| `ADMIN_PASSWORD` | 必须 | 改成一个强密码。不要使用 `change-me-admin-password`，生产模式会拒绝默认密码。 |
+| `ADMIN_PASSWORD` | 必须 | 改成至少 6 位的强密码。不要使用 `change-me-admin-password` 或 `123456`，生产模式会拒绝默认弱密码。 |
 | `ADMIN_USERNAME` | 可选 | 管理员登录名，默认是 `admin`。 |
 | `APP_URL` | 必须 | 改成你实际访问应用的 HTTPS 地址，例如 `https://kid.example.com`。必须和浏览器地址栏完全一致。 |
-| `ports` | 按需 | 示例中的 `"100:3000"` 表示宿主机端口 `100` 转发到容器内部端口 `3000`。如果你的反向代理想转发到别的宿主机端口，就改左边的 `100`。 |
+| `APP_PORT` / `ports` | 按需 | 默认 `"${APP_PORT:-3000}:3000"` 表示宿主机端口 `3000` 转发到容器内部端口 `3000`。如需改宿主机端口，设置 `APP_PORT` 即可。 |
+| `TRUST_PROXY` | 按需 | 位于 Nginx / NPM / Cloudflare 等可信反向代理后时设为 `"true"`，以便登录限流识别真实客户端 IP；直连部署保持 `"false"`。 |
+| `DATA_ENCRYPTION_KEY` | 推荐 | 可选的 32 字节密钥（或任意高熵字符串），配置后会使用 AES-256-GCM 静态加密数据库中的 AI API Key。 |
 
 端口写法要特别注意：
 
-- 左边的 `100` 是服务器宿主机端口，给反向代理访问。
+- 左边的 `${APP_PORT:-3000}` 是服务器宿主机端口，给反向代理访问。
 - 右边的 `3000` 是容器内部端口，不要改，除非你非常清楚自己在做什么。
-- 健康检查必须访问 `http://127.0.0.1:3000/healthz`，因为健康检查是在容器内部执行的，不能写宿主机端口 `100`。
+- 健康检查必须访问 `http://127.0.0.1:3000/healthz`，因为健康检查是在容器内部执行的，不能写宿主机端口。
 
 ### 4. 启动应用
 
@@ -137,7 +141,7 @@ docker inspect --format '{{json .Config.Healthcheck.Test}}' "$(docker compose ps
 http://127.0.0.1:3000/healthz
 ```
 
-如果看到 `127.0.0.1:100/healthz`，说明健康检查写成了宿主机端口，这是错误的。改回 `127.0.0.1:3000/healthz` 后执行：
+如果看到健康检查写成了宿主机端口，改回 `127.0.0.1:3000/healthz` 后执行：
 
 ```bash
 docker compose up -d --force-recreate app
@@ -147,13 +151,14 @@ docker compose up -d --force-recreate app
 
 推荐用 Nginx Proxy Manager、1Panel 反向代理、宝塔反向代理或手写 Nginx，把公网域名转发到应用的宿主机端口。
 
-如果你使用上面的默认端口 `"100:3000"`，反向代理应这样填：
+如果你使用默认端口 `"3000:3000"`，反向代理应这样填：
 
 - 协议：`http`
 - 转发地址：`127.0.0.1`
-- 转发端口：`100`
+- 转发端口：`3000`（若修改了 `APP_PORT`，请填对应端口）
 - 开启 HTTPS 证书
 - 开启强制 HTTPS
+- 在 `docker-compose.yml` 或 `.env` 中设置 `TRUST_PROXY=true`
 
 然后把 `APP_URL` 设置成你的公网 HTTPS 地址，例如：
 

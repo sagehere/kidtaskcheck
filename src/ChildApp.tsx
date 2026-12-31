@@ -1,53 +1,64 @@
-import { useEffect, useRef, useState, type DragEvent, type PointerEvent } from 'react';
-import { AlertTriangle, Award, ClipboardCheck, Coins, Gift, Package, Pin, Star, Calendar, Bold, Italic, Underline, List, Eye, EyeOff } from "lucide-react";
-import { Me, LedgerRow, LedgerResponse, WarehouseItem, REFRESH_INTERVAL_MS, ChildScheduleData, ChildScheduleSlot, DailyReview } from "./types/api";
+import { useEffect, useRef, useState, type DragEvent, type PointerEvent } from "react";
+import { Award, Calendar, ClipboardCheck, Coins, Eye, EyeOff, Gift, Package, Pin, Star } from "lucide-react";
+import { Me, LedgerRow, LedgerResponse, WarehouseItem, REFRESH_INTERVAL_MS, ChildScheduleData, DailyReview } from "./types/api";
 import { api } from "./api/client";
 import { Empty, FeedbackToast, Tabs, icon, formatPeriod, formatReset, formatTime, rewardDisplayTitle } from "./components/UI";
 import { LedgerModal } from "./components/LedgerModal";
 import { Shell } from "./components/Shell";
 
-export function roundTaskIds(ordered:string[], tasks:{id:string;canSubmit:boolean}[]) {
-  const available = new Set(tasks.filter(t=>t.canSubmit).map(t=>t.id));
-  return [...new Set([...ordered,...available])].filter(id=>available.has(id));
+export function roundTaskIds(ordered: string[], tasks: { id: string; canSubmit: boolean }[]) {
+  const available = new Set(tasks.filter((t) => t.canSubmit).map((t) => t.id));
+  return [...new Set([...ordered, ...available])].filter((id) => available.has(id));
 }
 
-function daysText(days:number|null) {
-  return days == null ? "记录不足" : days+" 天";
+function daysText(days: number | null) {
+  return days == null ? "记录不足" : days + " 天";
 }
 
-function SchedulePlanEditor({
-  html,
-  onSelect,
-  onChange
+function formatClockCountdown(ms: number) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const time = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+  return days ? `${days}天 ${time}` : time;
+}
+
+function DeadlineCountdown({
+  deadlineAt,
+  exempted,
+  onExpire
 }: {
-  html: ChildScheduleSlot["planHtml"];
-  onSelect: () => void;
-  onChange: (html: string) => void;
+  deadlineAt: number;
+  exempted: boolean;
+  onExpire: () => void;
 }) {
-  const editorRef = useRef<HTMLDivElement | null>(null);
+  const [remainingMs, setRemainingMs] = useState(() => deadlineAt - Date.now());
+  const expiredNotifiedRef = useRef(false);
 
   useEffect(() => {
-    const editor = editorRef.current;
-    if (!editor) return;
-    const nextHtml = html || "";
-    if (document.activeElement === editor) return;
-    if (editor.innerHTML !== nextHtml) {
-      editor.innerHTML = nextHtml;
-    }
-  }, [html]);
+    expiredNotifiedRef.current = false;
+    setRemainingMs(deadlineAt - Date.now());
+    if (exempted) return;
+    if (deadlineAt <= Date.now()) return;
+    const timer = window.setInterval(() => {
+      const next = deadlineAt - Date.now();
+      setRemainingMs(next);
+      if (next <= 0) {
+        window.clearInterval(timer);
+        if (!expiredNotifiedRef.current) {
+          expiredNotifiedRef.current = true;
+          onExpire();
+        }
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [deadlineAt, exempted, onExpire]);
 
-  return (
-    <div
-      ref={editorRef}
-      className="schedule-plan-editor"
-      contentEditable
-      suppressContentEditableWarning
-      data-placeholder="输入这个时段的计划"
-      onClick={(e) => { e.stopPropagation(); onSelect(); }}
-      onFocus={onSelect}
-      onInput={(e) => onChange(e.currentTarget.innerHTML)}
-    />
-  );
+  if (exempted) return <span>本周期截止已解除</span>;
+  if (remainingMs <= 0) return <span className="negative">已截止</span>;
+  return <span>剩余：{formatClockCountdown(remainingMs)}</span>;
 }
 
 export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => void }) {
@@ -75,7 +86,6 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const [warehouseTab, setWarehouseTab] = useState<"rewards" | "achievements">("rewards");
   const [ledgerOpen, setLedgerOpen] = useState(false);
   const [achievementTipId, setAchievementTipId] = useState("");
-  const [tick, setTick] = useState(0);
   const [dashboardLoading, setDashboardLoading] = useState(true);
   const loadDashLockRef = useRef(false);
   const dailyReviewEntryRef = useRef(true);
@@ -84,14 +94,14 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const dragTimerRef = useRef<number | null>(null);
   const dragStateRef = useRef<{ taskId: string; group: string; required: boolean; activated: boolean; previous: string[]; startX: number; startY: number } | null>(null);
   const pollingRef = useRef<number | null>(null);
-  const [round, setRound] = useState<{ids:string[]; later:string[]; total:number} | null>(null);
+  const [round, setRound] = useState<{ ids: string[]; later: string[]; total: number } | null>(null);
   const roundTitle = useRef<HTMLHeadingElement>(null);
-  const [readTitles,setReadTitles]=useState(false);
-  useEffect(()=>()=>{if(readTitles)window.speechSynthesis?.cancel()},[readTitles]);
+  const [readTitles, setReadTitles] = useState(false);
+  useEffect(() => () => { if (readTitles) window.speechSynthesis?.cancel(); }, [readTitles]);
   const returnTask = useRef("");
-  const tokens = useRef(new Map<string,string>());
-  const [habit,setHabit] = useState("");
-  const [stats,setStats] = useState<any>(null);
+  const tokens = useRef(new Map<string, string>());
+  const [habit, setHabit] = useState("");
+  const [stats, setStats] = useState<any>(null);
 
   async function loadWarehouse() {
     setWarehouse(await api<WarehouseItem[]>("/warehouse").catch(() => []));
@@ -224,22 +234,39 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       moveTaskWallTask(targetId);
     }
   }
-  function sortButtons(task:any) {
-    const peers = sortedTasks.filter(t=>t.taskSetId===task.taskSetId && t.is_required===task.is_required);
+
+  function sortButtons(task: any) {
+    const peers = sortedTasks.filter((t) => t.taskSetId === task.taskSetId && t.is_required === task.is_required);
     const index = peers.indexOf(task);
-    if (peers.length<2) return null;
-    return <div className="actions">{[-1,1].map(step=>{
-      const other = peers[index+step];
-      const label = step<0 ? "上移" : "下移";
-      return <button key={label} className="secondary" aria-label={label+task.title} disabled={!other} onClick={event=>{
-        if (taskOrderSavingRef.current) return;
-        const next = [...taskOrderIds], from = next.indexOf(task.id), to = next.indexOf(other.id);
-        if (from<0 || to<0) return;
-        [next[from],next[to]] = [next[to],next[from]];
-        event.currentTarget.closest("article")?.focus();
-        void saveTaskWallOrder(next,taskOrderIds);
-      }}>{label}</button>;
-    })}</div>;
+    if (peers.length < 2) return null;
+    return (
+      <div className="actions">
+        {[-1, 1].map((step) => {
+          const other = peers[index + step];
+          const label = step < 0 ? "上移" : "下移";
+          return (
+            <button
+              key={label}
+              className="secondary"
+              aria-label={label + task.title}
+              disabled={!other}
+              onClick={(event) => {
+                if (taskOrderSavingRef.current) return;
+                const next = [...taskOrderIds];
+                const from = next.indexOf(task.id);
+                const to = next.indexOf(other.id);
+                if (from < 0 || to < 0) return;
+                [next[from], next[to]] = [next[to], next[from]];
+                event.currentTarget.closest("article")?.focus();
+                void saveTaskWallOrder(next, taskOrderIds);
+              }}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+    );
   }
 
   function renderTaskCard(task: any, pinned = false, sortGroup = "") {
@@ -247,50 +274,103 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
     const deadlineAt = task.deadlineAt ? Date.parse(task.deadlineAt) : NaN;
     const resetAt = task.resetAt ? Date.parse(task.resetAt) : NaN;
     const deadlineActive = Number.isFinite(deadlineAt) && (!Number.isFinite(resetAt) || now < resetAt);
-    const deadlineLocked = !task.submissionDeadlineExempted && (deadlineActive && deadlineAt <= now || task.submitLockReason === "deadline" && (!Number.isFinite(resetAt) || now < resetAt));
-    const limited = task.onLeave || deadlineLocked || task.submitLockReason !== "deadline" && !task.canSubmit;
+    const deadlineLocked = !task.submissionDeadlineExempted && (
+      (deadlineActive && deadlineAt <= now) ||
+      (task.submitLockReason === "deadline" && (!Number.isFinite(resetAt) || now < resetAt))
+    );
+    const limited = task.onLeave || deadlineLocked || (task.submitLockReason !== "deadline" && !task.canSubmit);
     const busyId = busy === "task:" + task.id;
     const points = (task.point_type === "earn" ? "+" : "-") + task.points;
     const isRequired = task.is_required === 1;
     const sortable = !!sortGroup && !pinned;
     return (
-      <article tabIndex={-1} data-task-card={pinned ? undefined : task.id} className={["task-card", "wall-card", pinned ? "pinned-card" : "", limited ? "is-muted" : "", isRequired ? "required-card" : "", sortable ? "is-sortable" : "", dragTaskId === task.id ? "is-dragging" : "", dragTargetId === task.id ? "is-drag-target" : ""].filter(Boolean).join(" ")} key={task.id} data-wall-task-id={sortable ? task.id : undefined} data-wall-group={sortable ? sortGroup : undefined} data-wall-required={sortable ? (isRequired ? "1" : "0") : undefined} onPointerDown={sortable ? (event) => startTaskWallDrag(event, task, sortGroup) : undefined} onPointerMove={sortable ? moveTaskWallDrag : undefined} onPointerUp={sortable ? () => endTaskWallDrag(true) : undefined} onPointerCancel={sortable ? () => endTaskWallDrag(false) : undefined}>
+      <article
+        tabIndex={-1}
+        data-task-card={pinned ? undefined : task.id}
+        className={["task-card", "wall-card", pinned ? "pinned-card" : "", limited ? "is-muted" : "", isRequired ? "required-card" : "", sortable ? "is-sortable" : "", dragTaskId === task.id ? "is-dragging" : "", dragTargetId === task.id ? "is-drag-target" : ""].filter(Boolean).join(" ")}
+        key={task.id}
+        data-wall-task-id={sortable ? task.id : undefined}
+        data-wall-group={sortable ? sortGroup : undefined}
+        data-wall-required={sortable ? (isRequired ? "1" : "0") : undefined}
+        onPointerDown={sortable ? (event) => startTaskWallDrag(event, task, sortGroup) : undefined}
+        onPointerMove={sortable ? moveTaskWallDrag : undefined}
+        onPointerUp={sortable ? () => endTaskWallDrag(true) : undefined}
+        onPointerCancel={sortable ? () => endTaskWallDrag(false) : undefined}
+      >
         <div className="card-head wall-card-head with-pin">
           {icon(task.icon_type, task.icon_value, task.title)}
           <div>
             <strong>{task.title}</strong>
-            <small>{formatPeriod(task.period)}{task.onDuty?" · 本期轮到你":""}</small>
+            <small>{formatPeriod(task.period)}</small>
           </div>
           {pinButton("task", task)}
         </div>
-        {readTitles && <button className="secondary" onPointerDown={e=>e.stopPropagation()} onClick={()=>{
-          speechSynthesis.cancel();
-          const speech=new SpeechSynthesisUtterance(task.title);
-          speech.lang="zh-CN";
-          speech.onerror=e=>{if(e.error!=="canceled"&&e.error!=="interrupted")setError("当前设备无法朗读，请检查语音设置")};
-          speechSynthesis.speak(speech);
-        }}>朗读任务名</button>}
+        {readTitles && (
+          <button
+            className="secondary"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => {
+              speechSynthesis.cancel();
+              const speech = new SpeechSynthesisUtterance(task.title);
+              speech.lang = "zh-CN";
+              speech.onerror = (e) => {
+                if (e.error !== "canceled" && e.error !== "interrupted") setError("当前设备无法朗读，请检查语音设置");
+              };
+              speechSynthesis.speak(speech);
+            }}
+          >
+            朗读任务名
+          </button>
+        )}
         {task.description && <small className="card-description">{task.description}</small>}
-        {task.submissionStatus && <strong>{task.submissionStatus==="rejected" ? (task.onLeave && task.period==='daily' ? '已驳回，无需重做' : '需重做')+(task.rejectionNote ? ' · '+task.rejectionNote : '') : task.submissionStatus==="approved" ? "已通过" : "已提交，等待审核"}</strong>}
+        {task.submissionStatus && (
+          <strong>
+            {task.submissionStatus === "rejected"
+              ? (task.onLeave && task.period === "daily" ? "已驳回，无需重做" : "需重做") + (task.rejectionNote ? " · " + task.rejectionNote : "")
+              : task.submissionStatus === "approved"
+                ? "已通过"
+                : "已提交，等待审核"}
+          </strong>
+        )}
         <div className="card-meta">
           <span className={task.point_type === "earn" ? "positive" : "negative"}>{points} 积分</span>
           <span>{task.usedCount}/{task.limitCount} 次</span>
           {task.taskSetTitle && <span className="required-tag">任务集：{task.taskSetTitle}</span>}
-          {isRequired && !(task.onLeave && task.period==='daily') && <span className="required-tag">须完成{task.required_count || 1}次</span>}
+          {isRequired && !(task.onLeave && task.period === "daily") && <span className="required-tag">须完成{task.required_count || 1}次</span>}
           {task.requiredPenaltyExempted && <span className="exempted-tag">已豁免</span>}
           {task.submissionDeadlineExempted && <span className="exempted-tag">截止已解除</span>}
           <span>{task.periodKey}</span>
           {deadlineActive && <span>截止：{task.localDeadlineAt || formatTime(task.deadlineAt)}</span>}
-          {deadlineActive && <span className={deadlineLocked ? "negative" : ""}>{task.submissionDeadlineExempted ? "本周期截止已解除" : deadlineLocked ? "已截止" : `剩余：${formatCountdown(deadlineAt - now, true)}`}</span>}
+          {deadlineActive && (
+            <DeadlineCountdown
+              deadlineAt={deadlineAt}
+              exempted={Boolean(task.submissionDeadlineExempted)}
+              onExpire={() => void loadDashboard()}
+            />
+          )}
         </div>
         {sortable && sortButtons(task)}
-        {task.helpStatus==="pending" ? <span role="status">已求助，等待家长回应</span> : <details onPointerDown={event=>event.stopPropagation()}>
-          <summary>{task.helpStatus==="received" ? "家长已收到 · 再次求助" : "需要帮忙"}</summary>
-          <div className="actions">{["看不懂步骤","缺少物品","需要一起做"].map(reason=>
-            <button key={reason} className="secondary" disabled={!!busy} onClick={()=>run("help:"+task.id,()=>api("/task-submissions/help",{method:"POST",body:JSON.stringify({taskId:task.id,reason})}),"已向家长求助")}>{reason}</button>)}</div>
-        </details>}
+        {task.helpStatus === "pending" ? (
+          <span role="status">已求助，等待家长回应</span>
+        ) : (
+          <details onPointerDown={(event) => event.stopPropagation()}>
+            <summary>{task.helpStatus === "received" ? "家长已收到 · 再次求助" : "需要帮忙"}</summary>
+            <div className="actions">
+              {["看不懂步骤", "缺少物品", "需要一起做"].map((reason) => (
+                <button
+                  key={reason}
+                  className="secondary"
+                  disabled={!!busy}
+                  onClick={() => run("help:" + task.id, () => api("/task-submissions/help", { method: "POST", body: JSON.stringify({ taskId: task.id, reason }) }), "已向家长求助")}
+                >
+                  {reason}
+                </button>
+              ))}
+            </div>
+          </details>
+        )}
         <button disabled={limited || !!busy} className="primary card-action" onClick={() => submitTask(task)}>
-          {busyId ? "提交中..." : task.onLeave ? "今日请假" : limited ? deadlineLocked ? formatReset(task.resetAt, "距提交解锁", "已截止") : formatReset(task.resetAt) : "提交完成"}
+          {busyId ? "提交中..." : task.onLeave ? "今日请假" : limited ? (deadlineLocked ? formatReset(task.resetAt, "距提交解锁", "已截止") : formatReset(task.resetAt)) : "提交完成"}
         </button>
       </article>
     );
@@ -315,12 +395,28 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           {reward.limitCount !== null && <span>{reward.usedCount}/{reward.limitCount} 次</span>}
         </div>
         {rewardProgress(reward)}
-        {dash.balance < reward.cost_points && <small>还差 {reward.cost_points - dash.balance} 分{dash.frozenPoints > 0 && ` · 另有 ${dash.frozenPoints} 分冻结`}</small>}
-        {reward.missingTasks?.map((task: any, i: number) => <small key={i}>{task.title}还差 {task.required_count - task.completed} 次
-          {task.taskId && <button className="secondary" onClick={()=>{
-            setRound(null); setActiveTab("tasks");
-            requestAnimationFrame(()=>{const el=document.querySelector<HTMLElement>('[data-task-card="'+CSS.escape(task.taskId)+'"]');el?.focus();el?.scrollIntoView({block:"center"})});
-          }}>查看任务</button>}</small>)}
+        {dash.balance < reward.cost_points && <small>还差 {reward.cost_points - dash.balance} 分</small>}
+        {reward.missingTasks?.map((task: any, i: number) => (
+          <small key={i}>
+            {task.title}还差 {task.required_count - task.completed} 次
+            {task.taskId && (
+              <button
+                className="secondary"
+                onClick={() => {
+                  setRound(null);
+                  setActiveTab("tasks");
+                  requestAnimationFrame(() => {
+                    const el = document.querySelector<HTMLElement>('[data-task-card="' + CSS.escape(task.taskId) + '"]');
+                    el?.focus();
+                    el?.scrollIntoView({ block: "center" });
+                  });
+                }}
+              >
+                查看任务
+              </button>
+            )}
+          </small>
+        ))}
         {!!reward.soldOut && <small>库存不足</small>}
         <button className="secondary card-action" disabled={disabled} onClick={() => redeem(reward)}>
           {busy === "reward:" + reward.id ? "兑换中..." : limited ? formatReset(reward.resetAt) : disabled ? "暂不可兑换" : "兑换"}
@@ -335,8 +431,6 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const pinnedTask = taskRows.find((task: any) => task.isPinned);
   const pinnedReward = rewardRows.find((reward: any) => reward.isPinned);
   const pinnedCount = Number(Boolean(pinnedTask)) + Number(Boolean(pinnedReward));
-  const remedyCriticisms = dash.remedyCriticisms || [];
-  const remedyItems = [...remedyCriticisms, ...(dash.requiredPenaltyRemedies || [])];
   const activeTasks = taskRows.filter((task: any) => task.is_active !== 0);
   const taskOrderRanks = new Map(taskOrderIds.map((taskId, index) => [taskId, index]));
   const sortedTasks = [...taskRows].sort((a: any, b: any) => {
@@ -348,57 +442,41 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const groupedTaskIds = new Set(taskSets.flatMap((set: any) => set.taskIds || []));
   const taskById = new Map(taskRows.map((task: any) => [task.id, task]));
   const scheduledTaskIds = new Set(schedule.items.map((item) => item.taskId));
-  const currentTask = round?.ids.map(id=>taskById.get(id)).find(Boolean) as any;
-  const goal = dash.familyGoal;
+  const currentTask = round?.ids.map((id) => taskById.get(id)).find(Boolean) as any;
 
   function startRound() {
     const ordered = showScheduleOnWall
-      ? schedule.slots.flatMap(slot=>schedule.items.filter(i=>i.slotId===slot.id).map(i=>i.taskId))
-      : taskSets.flatMap((set:any)=>sortedTasks.filter(t=>t.taskSetId===set.id).map(t=>t.id));
-    const ids = roundTaskIds(ordered,sortedTasks);
-    setRound({ids,later:[],total:ids.length});
+      ? schedule.slots.flatMap((slot) => schedule.items.filter((i) => i.slotId === slot.id).map((i) => i.taskId))
+      : taskSets.flatMap((set: any) => sortedTasks.filter((t) => t.taskSetId === set.id).map((t) => t.id));
+    const ids = roundTaskIds(ordered, sortedTasks);
+    setRound({ ids, later: [], total: ids.length });
   }
 
-  function advance(id:string, later=false) {
+  function advance(id: string, later = false) {
     returnTask.current = id;
-    setRound(prev=>prev && ({...prev,ids:prev.ids.filter(key=>key!==id),later:later ? [...prev.later,id] : prev.later}));
+    setRound((prev) => prev && ({ ...prev, ids: prev.ids.filter((key) => key !== id), later: later ? [...prev.later, id] : prev.later }));
   }
 
-  useEffect(()=>{
+  useEffect(() => {
     if (round) roundTitle.current?.focus();
     else if (returnTask.current) {
-      const target = document.querySelector<HTMLElement>('[data-task-card="'+CSS.escape(returnTask.current)+'"]');
+      const target = document.querySelector<HTMLElement>('[data-task-card="' + CSS.escape(returnTask.current) + '"]');
       (target || document.getElementById("start-round"))?.focus();
-      returnTask.current="";
+      returnTask.current = "";
     }
-  },[round,currentTask?.id]);
+  }, [round, currentTask?.id]);
 
-  useEffect(()=>{
+  useEffect(() => {
     if (!habit) return;
-    let active=true;
-    api("/child-progress?taskId="+encodeURIComponent(habit)).then(data=>{if(active) setStats(data)})
-      .catch(()=>{if(active) setStats({error:true})});
-    return ()=>{active=false};
-  },[habit,dash]);
+    let active = true;
+    api("/child-progress?taskId=" + encodeURIComponent(habit))
+      .then((data) => { if (active) setStats(data); })
+      .catch(() => { if (active) setStats({ error: true }); });
+    return () => { active = false; };
+  }, [habit, dash]);
+
   const availableScheduleTasks = activeTasks.filter((task: any) => scheduledCountForTask(task.id) < getTaskScheduleLimit(task.id));
   const selectedScheduleSlot = schedule.slots.find((slot) => slot.id === activeScheduleSlotId);
-
-  function formatCountdown(ms: number, clock = false) {
-    const total = Math.max(0, Math.floor(ms / 1000));
-    if (!clock) {
-      const hours = Math.floor(total / 3600);
-      const minutes = Math.floor((total % 3600) / 60);
-      const seconds = total % 60;
-      if (hours > 0) return `${hours}小时${String(minutes).padStart(2, "0")}分`;
-      return `${minutes}分${String(seconds).padStart(2, "0")}秒`;
-    }
-    const days = Math.floor(total / 86400);
-    const hours = Math.floor(total % 86400 / 3600);
-    const minutes = Math.floor((total % 3600) / 60);
-    const seconds = total % 60;
-    const time = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-    return days ? `${days}天 ${time}` : time;
-  }
 
   async function loadDashboard() {
     if (loadDashLockRef.current) return;
@@ -408,7 +486,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       const dashData = await api<any>(`/dashboard/child${dailyReviewEntry ? "?dailyReviewEntry=1" : ""}`);
       setDash(dashData);
       if (dailyReviewEntry) dailyReviewEntryRef.current = false;
-    } catch (err) {
+    } catch {
       setError("加载数据失败，可点击重试");
     } finally {
       setDashboardLoading(false);
@@ -419,45 +497,54 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const [scheduleLoaded, setScheduleLoaded] = useState(false);
   const [scheduleError, setScheduleError] = useState("");
   const scheduleLoadRef = useRef(false);
+
   async function loadSchedule() {
     if (scheduleLoadRef.current) return;
     scheduleLoadRef.current = true;
     setScheduleLoaded(false);
     try {
-    const raw = await api<any>("/child-schedule");
-    const slots: ChildScheduleData["slots"] = (raw.slots || []).map((s: any) => ({
-      id: s.id,
-      title: s.title ?? "",
-      planHtml: s.plan_html ?? s.planHtml ?? "",
-      startMinutes: s.start_minutes ?? s.startMinutes ?? 0,
-      endMinutes: s.end_minutes ?? s.endMinutes ?? 0,
-      sort_order: s.sort_order,
-    }));
-    const items: ChildScheduleData["items"] = (raw.items || []).map((it: any) => ({
-      id: it.id,
-      slotId: it.slot_id ?? it.slotId,
-      taskId: it.task_id ?? it.taskId,
-      title: it.title,
-      points: it.points,
-      period: it.period,
-      category_name: it.category_name,
-      is_required: it.is_required,
-      required_count: it.required_count,
-      description: it.description,
-      requiredPenaltyExempted: it.requiredPenaltyExempted,
-    }));
-    setSchedule({ slots, items });
-    setScheduleLoaded(true);
-    setScheduleError("");
+      const raw = await api<any>("/child-schedule");
+      const slots: ChildScheduleData["slots"] = (raw.slots || []).map((s: any) => ({
+        id: s.id,
+        title: s.title ?? "",
+        planText: s.planText ?? s.plan_text ?? s.plan_html ?? s.planHtml ?? "",
+        startMinutes: s.start_minutes ?? s.startMinutes ?? 0,
+        endMinutes: s.end_minutes ?? s.endMinutes ?? 0,
+        sort_order: s.sort_order
+      }));
+      const items: ChildScheduleData["items"] = (raw.items || []).map((it: any) => ({
+        id: it.id,
+        slotId: it.slot_id ?? it.slotId,
+        taskId: it.task_id ?? it.taskId,
+        title: it.title,
+        points: it.points,
+        period: it.period,
+        category_name: it.category_name,
+        is_required: it.is_required,
+        required_count: it.required_count,
+        description: it.description,
+        requiredPenaltyExempted: it.requiredPenaltyExempted
+      }));
+      setSchedule({ slots, items });
+      setScheduleLoaded(true);
+      setScheduleError("");
     } catch {
       setScheduleLoaded(false);
       setScheduleError("日程加载失败，请重试后再保存。原日程不会被清空。");
-    } finally { scheduleLoadRef.current = false; }
+    } finally {
+      scheduleLoadRef.current = false;
+    }
   }
 
   async function saveSchedule() {
     if (!scheduleLoaded || scheduleError) return;
-    const newSlots = schedule.slots.map((s) => ({ id: s.id, title: s.title, planHtml: s.planHtml || "", startMinutes: s.startMinutes, endMinutes: s.endMinutes }));
+    const newSlots = schedule.slots.map((s) => ({
+      id: s.id,
+      title: s.title,
+      planText: s.planText || "",
+      startMinutes: s.startMinutes,
+      endMinutes: s.endMinutes
+    }));
     const newItems = schedule.items.map((item) => ({
       id: item.id,
       slotId: item.slotId,
@@ -472,7 +559,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
     const last = slots.length > 0 ? slots[slots.length - 1] : null;
     const start = last ? Math.min(last.endMinutes + 30, 1380) : 480;
     const end = Math.min(start + 60, 1440);
-    slots.push({ id: crypto.randomUUID(), title: "", planHtml: "", startMinutes: start, endMinutes: end });
+    slots.push({ id: crypto.randomUUID(), title: "", planText: "", startMinutes: start, endMinutes: end });
     setSchedule({ ...schedule, slots });
   }
 
@@ -506,7 +593,6 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
     const items = [...schedule.items];
     const existingInSlotIdx = items.findIndex((item) => item.taskId === taskId && item.slotId === slotId);
     const maxCount = getTaskScheduleLimit(taskId);
-
     if (existingInSlotIdx >= 0) {
       items.splice(existingInSlotIdx, 1);
     } else if (scheduledCountForTask(taskId) < maxCount) {
@@ -551,22 +637,12 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
     e.currentTarget.classList.remove("drag-over");
   }
 
-  function updateSchedulePlan(index: number, html: string) {
-    const slots = [...schedule.slots];
-    slots[index] = { ...slots[index], planHtml: html };
-    setSchedule({ ...schedule, slots });
-  }
-
-  function formatSchedulePlan(command: "bold" | "italic" | "underline" | "insertUnorderedList") {
-    document.execCommand(command);
-  }
-
   function renderScheduleTaskCard(item: ChildScheduleData["items"][number]) {
     const task = taskById.get(item.taskId) as any;
     const title = task?.title || item.title || "加载中...";
     const points = task ? (task.point_type === "earn" ? "+" : "-") + task.points : item.points;
     return (
-      <article className={["task-card", "wall-card", "schedule-slot-task-card", task?.is_required === 1 ? "required-card" : ""].filter(Boolean).join(" " )} key={item.id}>
+      <article className={["task-card", "wall-card", "schedule-slot-task-card", task?.is_required === 1 ? "required-card" : ""].filter(Boolean).join(" ")} key={item.id}>
         <div className="card-head wall-card-head">
           {task ? icon(task.icon_type, task.icon_value, title) : null}
           <div>
@@ -592,13 +668,10 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
     return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
   }
 
-  function hasSchedulePlan(html: string | undefined) {
-    return Boolean((html || "").replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ").trim());
-  }
-
   async function load() {
     await Promise.all([loadDashboard(), loadSchedule()]);
   }
+
   useEffect(() => {
     void loadDashboard();
     void loadSchedule();
@@ -617,20 +690,19 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
+
   useEffect(() => {
     if (activeTab === "warehouse") void loadWarehouse();
   }, [activeTab]);
-  useEffect(() => {
-    const timer = window.setInterval(() => setTick((value) => value + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+
   useEffect(() => {
     try {
       localStorage.setItem(`task-wall-schedule:${me.id}`, showScheduleOnWall ? "1" : "0");
     } catch {
-      // Ignore private browsing or storage quota failures; the toggle still works for this session.
+      // Ignore storage quota failures
     }
   }, [me.id, showScheduleOnWall]);
+
   useEffect(() => {
     if (dragStateRef.current || taskOrderSavingRef.current) return;
     const next = [...taskRows].sort((a: any, b: any) => {
@@ -643,6 +715,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
     taskOrderRef.current = next;
     setTaskOrderIds(next);
   }, [taskOrderKey]);
+
   useEffect(() => {
     if (!schedule.slots.length) {
       if (activeScheduleSlotId) setActiveScheduleSlotId("");
@@ -652,9 +725,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       setActiveScheduleSlotId(schedule.slots[0].id || "");
     }
   }, [schedule.slots, activeScheduleSlotId]);
-  useEffect(() => {
-    if (remedyItems.some((item: any) => item.remedyDeadlineAt && Date.parse(item.remedyDeadlineAt) - Date.now() <= 0)) void loadDashboard();
-  }, [tick, remedyItems.map((item: any) => `${item.id}:${item.remedyDeadlineAt}`).join("|")]);
+
   useEffect(() => {
     if (ledgerOpen) void api<LedgerResponse>("/points/ledger").then((data) => setLedger(data.items)).catch(() => setLedger([]));
   }, [dash, ledgerOpen]);
@@ -686,12 +757,13 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
     await run(`achievement:${item.id}`, () => api(`/child-achievements/${item.id}/visibility`, { method: "PATCH", body: JSON.stringify({ hidden }) }), hidden ? "称号已隐藏" : "称号已展示");
     await loadWarehouse();
   }
+
   async function submitTask(task: any) {
     if (!window.confirm(`确认提交任务“${task.title}”？`)) return;
-    const key = task.id+":"+task.periodKey;
-    const token = tokens.current.get(key) || Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
-    tokens.current.set(key,token);
-    await run("task:"+task.id, async () => {
+    const key = task.id + ":" + task.periodKey;
+    const token = tokens.current.get(key) || Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    tokens.current.set(key, token);
+    await run("task:" + task.id, async () => {
       await api("/task-submissions", { method: "POST", body: JSON.stringify({ taskId: task.id, token }) });
       tokens.current.delete(key);
       if (round) advance(task.id);
@@ -710,8 +782,6 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   }
 
   const dailyReview = dash.dailyReview as DailyReview | null | undefined;
-  const dailyReviewReady = !!dailyReview && Date.parse(dailyReview.acknowledgeAvailableAt) <= Date.now();
-  const dailyReviewRemaining = dailyReview ? Math.max(0, Date.parse(dailyReview.acknowledgeAvailableAt) - Date.now()) : 0;
   const dailyReviewPraise = dailyReview?.praiseItems || [];
   const dailyReviewDeductions = (dailyReview?.items || []).filter((item) => Number(item.amount) < 0 && ["criticism", "task_required_penalty"].includes(item.source_type));
   const dailyReviewOther = (dailyReview?.items || []).filter((item) => item.source_type !== "praise" && !dailyReviewDeductions.includes(item));
@@ -761,20 +831,20 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           <Star />
           <strong>{dash.balance}</strong>
           <span>积分</span>
-          {(dash.frozenPoints || 0) > 0 && <span className="frozen-tag">{dash.frozenPoints}积分冻结中</span>}
         </button>
       </section>
       <FeedbackToast message={message} error={error} onDismiss={() => { setMessage(""); setError(""); }} />
       {scheduleError && <div className="error" role="alert">{scheduleError}<button type="button" className="secondary" onClick={() => void loadSchedule()}>重试日程</button></div>}
       {error && <div className="actions" style={{ justifyContent: "center", marginBottom: "0.5rem" }}><button className="secondary" onClick={() => void load()}>重试</button></div>}
+
       <section className="panel">
         <div className="panel-title"><Award /><h2>成就墙</h2><small>已展示 {dash.achievements.length}/3</small></div>
         <div className="cards scroll-list">
           {dash.achievements.length ? dash.achievements.map((item: any) => (
             <article className="achievement achievement-title-only" key={item.id}>
               <button type="button" className="achievement-trigger" onClick={() => setAchievementTipId((current) => current === item.id ? "" : item.id)}>
-              {icon(item.icon_type, item.icon_value, item.title)}
-              <strong>{item.title}</strong>
+                {icon(item.icon_type, item.icon_value, item.title)}
+                <strong>{item.title}</strong>
               </button>
               <button type="button" className="icon" title="隐藏称号" disabled={busy === `achievement:${item.id}`} onClick={() => void setAchievementHidden(item, true)}><EyeOff size={16} /></button>
               {achievementTipId === item.id && <span className="achievement-tooltip">{item.description || "已解锁"}</span>}
@@ -782,6 +852,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           )) : <Empty text="完成任务后会解锁称号" />}
         </div>
       </section>
+
       {pinnedCount > 0 && !round && (
         <section className={`pinned-strip ${pinnedCount === 1 ? "is-single" : "is-pair"}`} aria-label="置顶任务和奖励">
           {pinnedTask && (
@@ -798,64 +869,76 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           )}
         </section>
       )}
-      {remedyItems.length > 0 && (
-        <section className="panel remedy-panel" aria-label="待补救">
-          <div className="panel-title"><AlertTriangle /><h2>待补救</h2></div>
-          <div className="list">
-            {remedyItems.map((item: any) => {
-              const deadlineMs = item.remedyDeadlineAt ? Date.parse(item.remedyDeadlineAt) - Date.now() : Number(item.remainingMs || 0);
-              return (
-                <article className="row remedy-card" key={item.id}>
-                  <div>
-                    <strong>{item.sourceType === "task_required_penalty" ? "必做扣分 · " : ""}{item.title}</strong>
-                    <span>{item.remedyCondition || "请按家长要求完成补救"} · 预扣冻结 {item.frozenAmount || 0} 积分 · 可挽回 {item.remedyPoints || 0} 积分</span>
-                    <small>截止：{item.localRemedyDeadlineAt || formatTime(item.remedyDeadlineAt)}</small>
-                  </div>
-                  <span className="negative">{formatCountdown(deadlineMs)}</span>
-                </article>
-              );
-            })}
-          </div>
-        </section>
-      )}
+
       {activeTab === "tasks" && (
         <div className="grid">
           <section className="panel child-panel">
             <div className="panel-title task-wall-title">
               <ClipboardCheck /><h2>任务墙</h2>{!round && !showScheduleOnWall && <small className="task-wall-sort-hint">长按或用按钮排序</small>}
-              {typeof speechSynthesis!=="undefined" && <label><input type="checkbox" checked={readTitles} onChange={e=>setReadTitles(e.target.checked)}/>朗读按钮</label>}
-              {!round && <button id="start-round" className="secondary" disabled={!sortedTasks.some(t=>t.canSubmit)} onClick={startRound}>逐项打卡</button>}
+              {typeof speechSynthesis !== "undefined" && <label><input type="checkbox" checked={readTitles} onChange={(e) => setReadTitles(e.target.checked)} />朗读按钮</label>}
+              {!round && <button id="start-round" className="secondary" disabled={!sortedTasks.some((t) => t.canSubmit)} onClick={startRound}>逐项打卡</button>}
               <label className="toggle schedule-wall-toggle">
                 <input type="checkbox" disabled={!!round} checked={showScheduleOnWall} onChange={(e) => setShowScheduleOnWall(e.target.checked)} />
                 <span>日程表显示</span>
               </label>
             </div>
-            {round ? <section className="stack round-view">
-              <h3 tabIndex={-1} ref={roundTitle}>{currentTask ? "第 "+(round.total-round.ids.length+1)+" 项，共 "+round.total+" 项 · "+currentTask.title : "本轮已看完"}</h3>
-              {currentTask && showScheduleOnWall && <small>{schedule.slots.filter(slot=>schedule.items.some(i=>i.slotId===slot.id && i.taskId===currentTask.id)).map(slot=>slot.title || fmtMinutes(slot.startMinutes)).join(" · ") || "未安排任务"}</small>}
-              {currentTask && renderTaskCard(currentTask)}
-              <div className="actions">
-                {currentTask && <button disabled={!!busy} className="secondary" onClick={()=>advance(currentTask.id,true)}>稍后做</button>}
-                {!!round.later.length && <button disabled={!!busy} className="secondary" onClick={()=>setRound({...round,ids:[...round.later,...round.ids],later:[]})}>回看稍后做（{round.later.length}）</button>}
-                <button className="secondary" disabled={!!busy} onClick={()=>{returnTask.current=currentTask?.id || returnTask.current;setRound(null)}}>返回任务墙</button>
-              </div>
-            </section> : !showScheduleOnWall ? (
+            {round ? (
+              <section className="stack round-view">
+                <h3 tabIndex={-1} ref={roundTitle}>{currentTask ? "第 " + (round.total - round.ids.length + 1) + " 项，共 " + round.total + " 项 · " + currentTask.title : "本轮已看完"}</h3>
+                {currentTask && showScheduleOnWall && <small>{schedule.slots.filter((slot) => schedule.items.some((i) => i.slotId === slot.id && i.taskId === currentTask.id)).map((slot) => slot.title || fmtMinutes(slot.startMinutes)).join(" · ") || "未安排任务"}</small>}
+                {currentTask && renderTaskCard(currentTask)}
+                <div className="actions">
+                  {currentTask && <button disabled={!!busy} className="secondary" onClick={() => advance(currentTask.id, true)}>稍后做</button>}
+                  {!!round.later.length && <button disabled={!!busy} className="secondary" onClick={() => setRound({ ...round, ids: [...round.later, ...round.ids], later: [] })}>回看稍后做（{round.later.length}）</button>}
+                  <button className="secondary" disabled={!!busy} onClick={() => { returnTask.current = currentTask?.id || returnTask.current; setRound(null); }}>返回任务墙</button>
+                </div>
+              </section>
+            ) : !showScheduleOnWall ? (
               <div className="child-tab-list stack">
                 {taskSets.map((set: any) => {
                   const members = sortedTasks.filter((task: any) => task.taskSetId === set.id);
                   if (!members.length) return null;
                   const progress = set.progress || {};
-                  const windowMode = set.settlementMode === "window" || set.settlement_mode === "window";
-                  const done = Number(progress.completed || progress.approved || 0), total = Number(progress.total ?? members.length), pending = Number(progress.pending || 0);
-                  const status = windowMode && !total && progress.status==="active" ? "本期无要求" : windowMode && progress.status === "active" && done >= total && total > 0 ? "已达成，待周期结束结算" : ({ active: "进行中", waiting_review: "等待审核", settled: "已完成", awaiting_decision: "等待家长处理", upcoming: "尚未开始" } as Record<string, string>)[progress.status] || "进行中";
-                  return <section className="panel task-set-wall" key={set.id}>
-                    <div className="panel-title">{icon(set.icon_type, set.icon_value, set.title)}<div><h2>{set.title}</h2><small>{windowMode ? `${set.windowType === "custom" ? "指定日期" : set.windowType === "daily" ? "今日" : set.windowType === "weekly" ? "本周" : "本月"} · ${status}${progress.nextResetAt ? ` · 重置 ${String(progress.nextResetAt).slice(0, 10)}` : ""}` : `已完成 ${done}/${total}`} · {set.minPoints}{set.maxPoints !== set.minPoints ? `-${set.maxPoints}` : ""} 积分</small></div></div>
-                    {total>0 && <div className="task-set-progress" role="progressbar" aria-label={`${set.title}进度`} aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}><div><strong>已完成 {done}/{total} 次</strong>{pending > 0 && <span>待审核 {pending} 次</span>}</div><div className="task-set-progress-track"><span style={{ width: `${total ? done / total * 100 : 0}%` }} /><i style={{ width: `${total ? Math.min(pending, Math.max(0,total - done)) / total * 100 : 0}%` }} /></div></div>}
-                    {set.description && <p className="card-description">{set.description}</p>}
-                    <div className="wall-grid">{members.map((task: any) => renderTaskCard(task, false, "set:" + set.id))}</div>
-                  </section>;
+                  const done = Number(progress.completed || 0);
+                  const total = Number(progress.total ?? members.length);
+                  const pending = Number(progress.pending ?? (Array.isArray(progress.members) ? progress.members.filter((m: any) => !m.done && m.pending > 0).length : 0));
+                  const bonusPoints = Number(set.bonusPoints ?? set.bonus_points ?? 0);
+                  const periodLabel = set.windowType === "daily" ? "今日" : set.windowType === "monthly" ? "本月" : "本周";
+                  const statusLabel = progress.bonusAwarded ? "已集齐并发放额外奖励" : done >= total && total > 0 ? "已集齐" : "进行中";
+                  return (
+                    <section className="panel task-set-wall" key={set.id}>
+                      <div className="panel-title">
+                        {icon(set.icon_type, set.icon_value, set.title)}
+                        <div>
+                          <h2>{set.title}</h2>
+                          <small>
+                            {periodLabel} · {statusLabel}
+                            {bonusPoints > 0 ? ` · 集齐额外 +${bonusPoints} 积分` : ""}
+                          </small>
+                        </div>
+                      </div>
+                      {total > 0 && (
+                        <div className="task-set-progress" role="progressbar" aria-label={`${set.title}进度`} aria-valuemin={0} aria-valuemax={total} aria-valuenow={done}>
+                          <div>
+                            <strong>已完成 {done}/{total} 项</strong>
+                            {pending > 0 && <span>待审核 {pending} 项</span>}
+                          </div>
+                          <div className="task-set-progress-track">
+                            <span style={{ width: `${total ? (done / total) * 100 : 0}%` }} />
+                            <i style={{ width: `${total ? (Math.min(pending, Math.max(0, total - done)) / total) * 100 : 0}%` }} />
+                          </div>
+                        </div>
+                      )}
+                      {set.description && <p className="card-description">{set.description}</p>}
+                      <div className="wall-grid">{members.map((task: any) => renderTaskCard(task, false, "set:" + set.id))}</div>
+                    </section>
+                  );
                 })}
-                {sortedTasks.filter((task: any) => !groupedTaskIds.has(task.id)).length ? <section className="wall-grid">{sortedTasks.filter((task: any) => !groupedTaskIds.has(task.id)).map((task: any) => renderTaskCard(task, false, "ungrouped"))}</section> : null}
+                {sortedTasks.filter((task: any) => !groupedTaskIds.has(task.id)).length ? (
+                  <section className="wall-grid">
+                    {sortedTasks.filter((task: any) => !groupedTaskIds.has(task.id)).map((task: any) => renderTaskCard(task, false, "ungrouped"))}
+                  </section>
+                ) : null}
                 {!sortedTasks.length && <Empty text="暂无任务" />}
               </div>
             ) : (
@@ -863,7 +946,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
                 {schedule.slots.length === 0 && <Empty text="暂无日程安排，请先到日程表设置中添加时段" />}
                 {schedule.slots.map((slot) => {
                   if (!slot.id) return null;
-                  const showPlan = hasSchedulePlan(slot.planHtml);
+                  const planText = (slot.planText || "").trim();
                   const tasksInSlot = schedule.items
                     .filter((item) => item.slotId === slot.id)
                     .map((item) => taskById.get(item.taskId))
@@ -874,10 +957,10 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
                         <strong>{slot.title || "未命名时段"}</strong>
                         <span>{fmtMinutes(slot.startMinutes)} - {fmtMinutes(slot.endMinutes)}</span>
                       </div>
-                      {showPlan && (
+                      {planText && (
                         <div className="schedule-wall-plan">
                           <span>计划</span>
-                          <div dangerouslySetInnerHTML={{ __html: slot.planHtml || "" }} />
+                          <div className="schedule-plan-text" style={{ whiteSpace: "pre-wrap" }}>{planText}</div>
                         </div>
                       )}
                       {tasksInSlot.length ? (
@@ -905,23 +988,30 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           </section>
         </div>
       )}
-      {activeTab==="tasks" && !round && <section className="panel stack">
-        {goal && <div><h2>家庭合作 · {goal.title}</h2>
-          <p>{goal.total==null ? "记录不足" : "本周 "+goal.total+"/"+goal.days+" 天 · 我贡献了 "+goal.mine+" 天"}</p>
-          {goal.total>=goal.days && <strong>🎉 全家一起达标啦！</strong>}
-        </div>}
-        <label>我的每周进步
-          <select value={habit} onChange={e=>{setHabit(e.target.value);setStats(null)}}>
-            <option value="">选择一项习惯</option>
-            {sortedTasks.map(t=><option value={t.id} key={t.id}>{t.title}</option>)}
-          </select>
-        </label>
-        {habit && <div role="status">{!stats ? "正在统计…" : stats.error ? "任务不可用或统计失败" : <>
-          <p>本周 {daysText(stats.current)} · 上周 {daysText(stats.previous)} · {stats.incomplete ? "可核实周最佳" : "历史最佳"} {daysText(stats.best)}</p>
-          {stats.best!=null && stats.current>stats.best && <strong>超过此前最佳！</strong>}
-          <small>按提交日期统计审核通过的天数，最佳取已结束的完整周。{stats.incomplete && "历史记录不全，已排除缺失的周。"}</small>
-        </>}</div>}
-      </section>}
+
+      {activeTab === "tasks" && !round && (
+        <section className="panel stack">
+          <label>
+            我的每周进步
+            <select value={habit} onChange={(e) => { setHabit(e.target.value); setStats(null); }}>
+              <option value="">选择一项习惯</option>
+              {sortedTasks.map((t) => <option value={t.id} key={t.id}>{t.title}</option>)}
+            </select>
+          </label>
+          {habit && (
+            <div role="status">
+              {!stats ? "正在统计…" : stats.error ? "任务不可用或统计失败" : (
+                <>
+                  <p>本周 {daysText(stats.current)} · 上周 {daysText(stats.previous)} · {stats.incomplete ? "可核实周最佳" : "历史最佳"} {daysText(stats.best)}</p>
+                  {stats.best != null && stats.current > stats.best && <strong>超过此前最佳！</strong>}
+                  <small>按提交日期统计审核通过的天数，最佳取已结束的完整周。{stats.incomplete && "历史记录不全，已排除缺失的周。"}</small>
+                </>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
       {activeTab === "rewards" && (
         <section className="panel child-panel">
           <div className="panel-title"><Gift /><h2>奖励墙</h2></div>
@@ -930,6 +1020,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           </div>
         </section>
       )}
+
       {activeTab === "warehouse" && (
         <section className="panel child-panel">
           <div className="panel-title compact-title">
@@ -949,7 +1040,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
                     </div>
                   </div>
                   {item.description && <small className="card-description">{item.description}</small>}
-                  <div className="card-meta"><span className="cost"><Coins size={16} />{item.charged_points == null ? '实扣金额未知' : '已扣 '+item.charged_points+' 积分'}</span></div>
+                  <div className="card-meta"><span className="cost"><Coins size={16} />{item.charged_points == null ? "实扣金额未知" : "已扣 " + item.charged_points + " 积分"}</span></div>
                 </article>
               )) : <Empty text="仓库暂无奖励" />}
             </div>
@@ -970,7 +1061,9 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
             </div>
           )}
         </section>
-      )}      {activeTab === "schedule" && (
+      )}
+
+      {activeTab === "schedule" && (
         <section className="panel child-panel">
           <div className="panel-title compact-title">
             <Calendar /><h2>我的日程表设置</h2>
@@ -999,16 +1092,14 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
                     </div>
                     <div className="schedule-slot-section">
                       <div className="schedule-slot-section-title">计划</div>
-                      <div className="schedule-rich-toolbar" onClick={(e) => e.stopPropagation()}>
-                        <button type="button" className="icon" title="加粗" onMouseDown={(e) => { e.preventDefault(); formatSchedulePlan("bold"); }}><Bold size={15} /></button>
-                        <button type="button" className="icon" title="斜体" onMouseDown={(e) => { e.preventDefault(); formatSchedulePlan("italic"); }}><Italic size={15} /></button>
-                        <button type="button" className="icon" title="下划线" onMouseDown={(e) => { e.preventDefault(); formatSchedulePlan("underline"); }}><Underline size={15} /></button>
-                        <button type="button" className="icon" title="列表" onMouseDown={(e) => { e.preventDefault(); formatSchedulePlan("insertUnorderedList"); }}><List size={15} /></button>
-                      </div>
-                      <SchedulePlanEditor
-                        html={slot.planHtml}
-                        onSelect={() => selectScheduleSlot(slotId)}
-                        onChange={(html) => updateSchedulePlan(index, html)}
+                      <textarea
+                        className="schedule-plan-editor"
+                        rows={3}
+                        placeholder="输入这个时段的计划（纯文本，支持换行）"
+                        value={slot.planText || ""}
+                        onClick={(e) => { e.stopPropagation(); selectScheduleSlot(slotId); }}
+                        onFocus={() => selectScheduleSlot(slotId)}
+                        onChange={(e) => updateScheduleSlot(index, "planText", e.target.value)}
                       />
                     </div>
                     <div className="schedule-slot-section">
@@ -1063,28 +1154,63 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           </div>
         </section>
       )}
+
       {ledgerOpen && <LedgerModal historyIncomplete={historyIncomplete} title="我的积分清单" rows={ledger} onClose={() => setLedgerOpen(false)} />}
+
       {dailyReview && (
         <div className="modal-backdrop daily-review-backdrop" role="dialog" aria-modal="true" aria-label="昨日表现回顾">
           <section className="panel daily-review-modal">
             <div className="panel-title daily-review-title"><Star /><div><h2>昨日表现回顾</h2><small>{dailyReview.reviewDate} · {dailyReview.timezoneLabel}</small></div></div>
-            <p>{dailyReviewPraise.length ? "昨天你获得了 "+dailyReviewPraise.length+" 次表扬。" : dailyReview.totals.gained>0 ? "昨天你获得了 "+dailyReview.totals.gained+" 积分。" : "一起看看昨天的记录。"}
-              {remedyItems.length ? "今天可以先查看待补救事项。" : sortedTasks.some(t=>t.canSubmit) ? "今天可以先做「"+sortedTasks.find(t=>t.canSubmit).title+"」。" : "今天可以先看看日程表。"}</p>
+            <p>
+              {dailyReviewPraise.length ? "昨天你获得了 " + dailyReviewPraise.length + " 次表扬。" : dailyReview.totals.gained > 0 ? "昨天你获得了 " + dailyReview.totals.gained + " 积分。" : "一起看看昨天的记录。"}
+              {sortedTasks.some((t) => t.canSubmit) ? "今天可以先做「" + sortedTasks.find((t) => t.canSubmit).title + "」。" : "今天可以先看看日程表。"}
+            </p>
             <div className="daily-review-totals">
               <span><small>净变化</small><strong className={dailyReview.totals.net >= 0 ? "positive" : "negative"}>{dailyReview.totals.net >= 0 ? "+" : ""}{dailyReview.totals.net}</strong></span>
               <span><small>获得</small><strong className="positive">+{dailyReview.totals.gained}</strong></span>
               <span><small>扣除/支出</small><strong className="negative">-{dailyReview.totals.deducted}</strong></span>
-              <span><small>冻结</small><strong>{dailyReview.totals.frozen}</strong></span>
             </div>
             {!dailyReview.items.length && !dailyReview.notificationCount ? <p className="daily-review-empty">昨日无积分变化和消息。</p> : (
               <div className="daily-review-list">
-                {dailyReviewDeductions.length > 0 && <section><h3 className="daily-review-deduction-title">昨日扣分 · {dailyReviewDeductions.length} 项</h3>{dailyReviewDeductions.map((item) => <article className="daily-review-row deduction" key={item.id}><div><strong>{item.sourceLabel || item.note || item.sourceTypeLabel || "扣分"}</strong><small>{item.localCreatedAt || item.created_at}</small></div><span className="negative">{item.amount}</span></article>)}</section>}
-                {dailyReviewPraise.length > 0 && <section><h3>表扬奖励 · {dailyReview.totals.praiseCount} 条</h3>{dailyReviewPraise.map((item) => <article className="daily-review-row praise" key={item.id}><strong>{item.sourceLabel || item.note || "表扬"}</strong><span className="positive">+{item.amount}</span></article>)}</section>}
-                {dailyReviewOther.length > 0 && <section><h3>积分变化</h3>{dailyReviewOther.map((item) => <article className="daily-review-row" key={item.id}><div><strong>{item.sourceLabel || item.note || item.sourceTypeLabel || "积分变化"}</strong><small>{item.localCreatedAt || item.created_at}</small></div><span className={Number(item.amount) >= 0 ? "positive" : "negative"}>{Number(item.amount) >= 0 ? "+" : ""}{item.amount}</span></article>)}</section>}
+                {dailyReviewDeductions.length > 0 && (
+                  <section>
+                    <h3 className="daily-review-deduction-title">昨日扣分 · {dailyReviewDeductions.length} 项</h3>
+                    {dailyReviewDeductions.map((item) => (
+                      <article className="daily-review-row deduction" key={item.id}>
+                        <div><strong>{item.sourceLabel || item.note || item.sourceTypeLabel || "扣分"}</strong><small>{item.localCreatedAt || item.created_at}</small></div>
+                        <span className="negative">{item.amount}</span>
+                      </article>
+                    ))}
+                  </section>
+                )}
+                {dailyReviewPraise.length > 0 && (
+                  <section>
+                    <h3>表扬奖励 · {dailyReview.totals.praiseCount} 条</h3>
+                    {dailyReviewPraise.map((item) => (
+                      <article className="daily-review-row praise" key={item.id}>
+                        <strong>{item.sourceLabel || item.note || "表扬"}</strong>
+                        <span className="positive">+{item.amount}</span>
+                      </article>
+                    ))}
+                  </section>
+                )}
+                {dailyReviewOther.length > 0 && (
+                  <section>
+                    <h3>积分变化</h3>
+                    {dailyReviewOther.map((item) => (
+                      <article className="daily-review-row" key={item.id}>
+                        <div><strong>{item.sourceLabel || item.note || item.sourceTypeLabel || "积分变化"}</strong><small>{item.localCreatedAt || item.created_at}</small></div>
+                        <span className={Number(item.amount) >= 0 ? "positive" : "negative"}>{Number(item.amount) >= 0 ? "+" : ""}{item.amount}</span>
+                      </article>
+                    ))}
+                  </section>
+                )}
                 {!dailyReview.items.length && dailyReview.notificationCount > 0 && <p className="daily-review-empty">昨日没有积分变化；签收后将同步确认 {dailyReview.notificationCount} 条消息。</p>}
               </div>
             )}
-            {dailyReviewReady ? <button className="primary" disabled={busy === "daily-review:acknowledge"} onClick={() => void acknowledgeDailyReview()}>{busy === "daily-review:acknowledge" ? "签收中..." : "签收并进入系统"}</button> : <p className="daily-review-countdown">请认真看完，{formatCountdown(dailyReviewRemaining)} 后可签收</p>}
+            <button className="primary" disabled={busy === "daily-review:acknowledge"} onClick={() => void acknowledgeDailyReview()}>
+              {busy === "daily-review:acknowledge" ? "签收中..." : "我知道了"}
+            </button>
           </section>
         </div>
       )}

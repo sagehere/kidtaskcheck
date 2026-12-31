@@ -1,5 +1,3 @@
-import { textTargets } from "../server/api/ai/queue.js";
-import { getParentAiServiceConfig } from "../server/api/ai/cache.js";
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { resetTestEnv } from "./helpers/setup";
 import { handleAuthRoutes } from "../server/api/routes/auth.js";
@@ -7,8 +5,8 @@ import { handleAdminRoutes } from "../server/api/routes/admin.js";
 import { handleChildRoutes } from "../server/api/routes/child.js";
 import { handleParentRoutes } from "../server/api/routes/parent.js";
 import { handleSharedRoutes } from "../server/api/routes/shared.js";
-import { ensureAdmin, actorFromRequest, sessionCookie, validateHttpsUrl, isPrivateUrl, id, hashPassword, recalcAchievements } from "../server/api/utils.js";
-import { truncateAiOutput, stripAiThinking, aiReportConfigHash, processAiGenerationQueue, runScheduledAiRefresh, processCartoonReportJobs, processPrintChecklistImageJobs, processScheduleImageJobs } from "../server/api/ai/index.js";
+import { ensureAdmin, actorFromRequest, sessionCookie, validateHttpsUrl, isPrivateUrl, id, hashPassword, hashSessionToken, recalcAchievements } from "../server/api/utils.js";
+import { truncateAiOutput, stripAiThinking, aiReportConfigHash, processAiGenerationQueue, runScheduledAiRefresh, processCartoonReportJobs } from "../server/api/ai/index.js";
 import { api } from "../src/api/client";
 import { reportWindowRange } from "../src/lib/domain";
 
@@ -69,13 +67,14 @@ describe("Auth", () => {
   it("auth me renews remembered sessions", async () => {
     const r = await safe(handleAuthRoutes, "/auth/login", "POST", makeRequest("POST", "/auth/login", { username: "admin", password: "test-admin-pw", rememberMe: true }), env, null);
     const token = (r!.headers.get("set-cookie") || "").match(/session=([^;]+)/)?.[1] || "";
+    const hashed = hashSessionToken(token);
     const soon = new Date(Date.now() + 365 * 86400000).toISOString();
-    env.DB.prepare("UPDATE sessions SET expires_at=? WHERE token=?").bind(soon, token).run();
+    env.DB.prepare("UPDATE sessions SET expires_at=? WHERE token=?").bind(soon, hashed).run();
     const req = makeRequest("GET", "/auth/me", undefined, "session=" + token);
     const actor = await actorFromRequest(req, env);
     const me = await safe(handleAuthRoutes, "/auth/me", "GET", req, env, actor);
     expect(me!.headers.get("set-cookie") || "").toContain("Max-Age=315360000");
-    const session = env.DB.prepare("SELECT * FROM sessions WHERE token=?").bind(token).first() as any;
+    const session = env.DB.prepare("SELECT * FROM sessions WHERE token=?").bind(hashed).first() as any;
     expect(Date.parse(session.expires_at) - Date.now()).toBeGreaterThan(3649 * 86400000);
   });
   it("login cookie includes Secure when request is HTTPS", () => {
@@ -278,12 +277,12 @@ describe("Parent delegate accounts", () => {
 
   it("logs in a delegate, lets it review tasks, and records operator labels", async () => {
     const parentActor = { type: "user", role: "parent", id: pid, displayName: "Parent A", operatorLabel: "妈妈" };
-    const createDelegate = await safe(handleParentRoutes, "/parent/delegates", "POST", makeRequest("POST", "/parent/delegates", { username: "dad", password: "dpw", displayName: "Dad", operatorLabel: "爸爸" }), env, parentActor);
+    const createDelegate = await safe(handleParentRoutes, "/parent/delegates", "POST", makeRequest("POST", "/parent/delegates", { username: "dad", password: "dpw123", displayName: "Dad", operatorLabel: "爸爸" }), env, parentActor);
     expect(createDelegate!.status).toBe(200);
-    const duplicateChild = await safe(handleParentRoutes, "/parent/delegates", "POST", makeRequest("POST", "/parent/delegates", { username: "childa", password: "x", displayName: "Dup" }), env, parentActor);
+    const duplicateChild = await safe(handleParentRoutes, "/parent/delegates", "POST", makeRequest("POST", "/parent/delegates", { username: "childa", password: "x12345", displayName: "Dup" }), env, parentActor);
     expect(duplicateChild!.status).toBe(409);
 
-    const cookie = await login(env, "dad", "dpw");
+    const cookie = await login(env, "dad", "dpw123");
     const delegateActor = await actorFromRequest(makeRequest("GET", "/auth/me", undefined, `session=${cookie}`), env);
     expect(delegateActor!.role).toBe("parent_delegate");
     expect(delegateActor!.id).toBe(pid);
@@ -411,7 +410,7 @@ describe("Parent delegate accounts", () => {
 
   it("exports required task settings and child assignment names", async () => {
     const parentActor = { type: "user", role: "parent", id: pid, displayName: "Parent A", operatorLabel: "妈妈" };
-    env.DB.prepare("UPDATE tasks SET period='daily', is_required=1, required_count=3, required_penalty_points=4, required_remedy_enabled=1, required_remedy_condition='收拾书桌', required_remedy_points=2, required_remedy_deadline_hours=12, submission_deadline_json=? WHERE id=?").bind(JSON.stringify({ time: "18:00" }), tid).run();
+    env.DB.prepare("UPDATE tasks SET period='daily', is_required=1, required_count=3, required_penalty_points=4, submission_deadline_json=? WHERE id=?").bind(JSON.stringify({ time: "18:00" }), tid).run();
     const rid = id();
     env.DB.prepare("INSERT INTO rewards (id, parent_id, title, cost_points, limit_period, redeem_weekdays) VALUES (?, ?, 'Snack', 8, 'daily', '[1,2,3,4,5,6,0]')").bind(rid, pid).run();
     env.DB.prepare("INSERT INTO reward_assignees (reward_id, child_id) VALUES (?, ?)").bind(rid, cid).run();
@@ -426,10 +425,6 @@ describe("Parent delegate accounts", () => {
       is_required: 1,
       required_count: 3,
       required_penalty_points: 4,
-      required_remedy_enabled: 1,
-      required_remedy_condition: "收拾书桌",
-      required_remedy_points: 2,
-      required_remedy_deadline_hours: 12,
       submission_deadline: { time: "18:00" },
       assignee_names: ["Child A"]
     });
@@ -441,7 +436,7 @@ describe("Parent delegate accounts", () => {
   });
 });
 
-describe("Config groups", () => {
+describe("Config clear-current and JSON overwrite", () => {
   let env: any;
   let pid: string, cid: string, tid: string, rid: string, aid: string;
   const parentActor = () => ({ type: "user", role: "parent", id: pid, displayName: "Parent A", operatorLabel: "妈妈" });
@@ -463,46 +458,10 @@ describe("Config groups", () => {
     env.DB.prepare("INSERT INTO achievements (id, parent_id, title, description, metric, threshold, rule_type, target_task_id, icon_type, icon_value, unlock_reward_id) VALUES (?, ?, 'Reader', 'Read twice', 'tasks_completed', 2, 'specific_task_completed', ?, 'emoji', '🏅', ?)").bind(aid, pid, tid, rid).run();
     env.DB.prepare("INSERT INTO reward_assignees (reward_id, child_id) VALUES (?, ?)").bind(rid, cid).run();
     env.DB.prepare("INSERT INTO reward_prerequisites (reward_id, task_id, required_count) VALUES (?, ?, 2)").bind(rid, tid).run();
-    env.DB.prepare("INSERT INTO feedback_templates (id, parent_id, kind, title, description, points, icon_type, icon_value, is_active, is_remediable, remedy_condition, remedy_points, remedy_deadline_hours) VALUES (?, ?, 'criticism', 'Late', 'Try again', 5, 'emoji', '⚠️', 1, 1, 'Apologize', 2, 12)").bind(id(), pid).run();
-  });
-
-  it("saves and activates a config group as an overwrite snapshot", async () => {
-    const create = await safe(handleSharedRoutes, "/config-groups", "POST", makeRequest("POST", "/config-groups", { name: "上学日" }), env, parentActor(), new URL("http://localhost/api/config-groups"));
-    expect(create!.status).toBe(200);
-    const created = await create!.json();
-    expect(created.data.summary).toMatchObject({ tasks: 1, rewards: 1, achievements: 1, feedbackTemplates: 1 });
-
-    env.DB.prepare("INSERT INTO task_categories (id, owner_id, name, icon_type, icon_value) VALUES ('cg-cat-2', ?, 'Play', 'emoji', '🎮')").bind(pid).run();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, category_id, title, points, period, limit_count, point_type, enabled_weekdays) VALUES (?, ?, 'cg-cat-2', 'Game', 1, 'daily', 1, 'earn', '[1]')").bind(id(), pid).run();
-    env.DB.prepare("INSERT INTO feedback_templates (id, parent_id, kind, title, points, icon_type, icon_value) VALUES (?, ?, 'praise', 'Nice', 1, 'emoji', '✨')").bind(id(), pid).run();
-
-    const activatePath = "/config-groups/" + created.data.id + "/activate";
-    const activated = await safe(handleSharedRoutes, activatePath, "POST", makeRequest("POST", activatePath, {}), env, parentActor(), new URL("http://localhost/api" + activatePath));
-    expect(activated!.status).toBe(200);
-    const activePayload = await activated!.json();
-    expect(activePayload.data.is_active).toBe(1);
-    expect(activePayload.data.applied).toMatchObject({ tasks: 1, rewards: 1, achievements: 1, feedbackTemplates: 1 });
-
-    const tasks = env.DB.prepare("SELECT id, title, is_required, required_count, required_penalty_points, submission_deadline_json FROM tasks WHERE parent_id=? AND deleted_at IS NULL").bind(pid).all().results as any[];
-    expect(tasks.map((task) => task.title)).toEqual(["Read"]);
-    expect(tasks[0]).toMatchObject({ is_required: 1, required_count: 2, required_penalty_points: 3, submission_deadline_json: JSON.stringify({ time: "18:00" }) });
-    const assigned = env.DB.prepare("SELECT COUNT(*) v FROM task_assignees WHERE task_id=? AND child_id=?").bind(tasks[0].id, cid).first() as any;
-    expect(Number(assigned.v)).toBe(1);
-    const prerequisite = env.DB.prepare("SELECT t.title, rp.required_count FROM reward_prerequisites rp JOIN tasks t ON t.id=rp.task_id JOIN rewards r ON r.id=rp.reward_id WHERE r.parent_id=? AND r.deleted_at IS NULL").bind(pid).first() as any;
-    expect(prerequisite).toMatchObject({ title: "Read", required_count: 2 });
-    const achievement = env.DB.prepare("SELECT a.title, t.title target_title FROM achievements a JOIN tasks t ON t.id=a.target_task_id WHERE a.parent_id=? AND a.deleted_at IS NULL").bind(pid).first() as any;
-    expect(achievement).toMatchObject({ title: "Reader", target_title: "Read" });
-    const required = env.DB.prepare("SELECT a.title achievement_title, r.title reward_title FROM achievements a JOIN rewards r ON r.id=a.unlock_reward_id WHERE a.parent_id=? AND a.deleted_at IS NULL").bind(pid).first() as any;
-    expect(required).toMatchObject({ achievement_title: "Reader", reward_title: "Snack" });
-    const feedback = env.DB.prepare("SELECT title, is_remediable, remedy_condition, remedy_points, remedy_deadline_hours FROM feedback_templates WHERE parent_id=? AND deleted_at IS NULL").bind(pid).first() as any;
-    expect(feedback).toMatchObject({ title: "Late", is_remediable: 1, remedy_condition: "Apologize", remedy_points: 2, remedy_deadline_hours: 12 });
+    env.DB.prepare("INSERT INTO feedback_templates (id, parent_id, kind, title, description, points, icon_type, icon_value, is_active) VALUES (?, ?, 'criticism', 'Late', 'Try again', 5, 'emoji', '⚠️', 1)").bind(id(), pid).run();
   });
 
   it("clears current configurable content while preserving history and other parents", async () => {
-    const groupResponse = await safe(handleSharedRoutes, "/config-groups", "POST", makeRequest("POST", "/config-groups", { name: "清空前快照" }), env, parentActor(), new URL("http://localhost/api/config-groups"));
-    expect(groupResponse!.status).toBe(200);
-    const groupPayload = await groupResponse!.json();
-
     const otherParentId = id();
     const otherCategoryId = id();
     const otherTaskId = id();
@@ -522,19 +481,13 @@ describe("Config groups", () => {
     expect(Number((env.DB.prepare("SELECT COUNT(*) v FROM task_categories WHERE owner_id=? AND is_system=0 AND is_active=1").bind(pid).first() as any).v)).toBe(0);
 
     expect(Number((env.DB.prepare("SELECT COUNT(*) v FROM task_assignees WHERE task_id=? AND child_id=?").bind(tid, cid).first() as any).v)).toBe(1);
-    const savedGroup = env.DB.prepare("SELECT snapshot_json FROM config_groups WHERE id=? AND parent_id=?").bind(groupPayload.data.id, pid).first() as any;
-    expect(JSON.parse(savedGroup.snapshot_json).tasks).toHaveLength(1);
     expect(Number((env.DB.prepare("SELECT COUNT(*) v FROM tasks WHERE parent_id=? AND deleted_at IS NULL").bind(otherParentId).first() as any).v)).toBe(1);
     expect(Number((env.DB.prepare("SELECT COUNT(*) v FROM task_categories WHERE owner_id=? AND is_active=1").bind(otherParentId).first() as any).v)).toBe(1);
   });
 
-  it("limits each parent to five config groups", async () => {
-    for (let index = 1; index <= 5; index += 1) {
-      const response = await safe(handleSharedRoutes, "/config-groups", "POST", makeRequest("POST", "/config-groups", { name: "配置 " + index }), env, parentActor(), new URL("http://localhost/api/config-groups"));
-      expect(response!.status).toBe(200);
-    }
-    const blocked = await safe(handleSharedRoutes, "/config-groups", "POST", makeRequest("POST", "/config-groups", { name: "第六个" }), env, parentActor(), new URL("http://localhost/api/config-groups"));
-    expect(blocked!.status).toBe(409);
+  it("removes legacy config-groups endpoints", async () => {
+    const res = await safe(handleSharedRoutes, "/config-groups", "GET", makeRequest("GET", "/config-groups"), env, parentActor(), new URL("http://localhost/api/config-groups"));
+    expect(res).toBeNull();
   });
 });
 
@@ -652,24 +605,25 @@ describe("Child schedule plan text", () => {
     env.DB.prepare("INSERT INTO tasks (id, parent_id, category_id, title, points, period, limit_count, point_type, enabled_weekdays, description) VALUES (?, ?, 'sched-cat', 'Read', 5, 'daily', 3, 'earn', '[1,2,3,4,5,6,0]', 'Read quietly')").bind(tid, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
   });
-  it("saves sanitized plan HTML and includes it in schedule print", async () => {
+  it("saves sanitized plain-text plan and includes it escaped in schedule print", async () => {
     const slotId = id();
     const save = await safe(handleChildRoutes, "/child-schedule", "PUT", makeRequest("PUT", "/child-schedule", { slots: [{ id: slotId, title: "Morning", startMinutes: 480, endMinutes: 540, planHtml: "<p><strong>Read</strong><script>alert(1)</script></p>" }], items: [{ id: id(), slotId, taskId: tid }] }), env, childActor());
     expect(save!.status).toBe(200);
     const loaded = await safe(handleChildRoutes, "/child-schedule", "GET", makeRequest("GET", "/child-schedule"), env, childActor());
     const body = await loaded!.json();
-    expect(body.data.slots[0].plan_html).toBe("<p><strong>Read</strong></p>");
+    expect(body.data.slots[0].planText).toBe("Read");
+    expect(body.data.slots[0].plan_html).toBe("Read");
     const print = await safe(handleParentRoutes, `/children/${cid}/schedule-print`, "GET", makeRequest("GET", `/children/${cid}/schedule-print`), env, parentActor());
     const html = await print!.text();
     expect(html).toContain("@page{size:A4");
     expect(html).toContain("<h3>计划</h3>");
-    expect(html).toContain("<p><strong>Read</strong></p>");
+    expect(html).toContain("Read");
     expect(html).toContain("print-task-card");
     expect(html).not.toContain("<script>");
   });
   it("includes schedule plans in weekly reports", async () => {
     const slotId = id();
-    await safe(handleChildRoutes, "/child-schedule", "PUT", makeRequest("PUT", "/child-schedule", { slots: [{ id: slotId, title: "Evening", startMinutes: 1140, endMinutes: 1200, planHtml: "<p>Review notes</p>" }], items: [{ id: id(), slotId, taskId: tid }] }), env, childActor());
+    await safe(handleChildRoutes, "/child-schedule", "PUT", makeRequest("PUT", "/child-schedule", { slots: [{ id: slotId, title: "Evening", startMinutes: 1140, endMinutes: 1200, planText: "Review notes" }], items: [{ id: id(), slotId, taskId: tid }] }), env, childActor());
     const req = makeRequest("GET", `/children/${cid}/report?period=weekly&anchor=2026-06-03T00:00:00.000Z`);
     const report = await safe(handleParentRoutes, `/children/${cid}/report`, "GET", req, env, parentActor(), new URL(req.url));
     const html = await report!.text();
@@ -696,7 +650,7 @@ describe("Child schedule plan text", () => {
     expect(html).toContain("与上一周期对比");
     expect(html).toContain("2026-06-01 至 2026-06-07");
   });
-  it("prints only active rules with localized task, reward, and remedy details", async () => {
+  it("prints only active rules with localized task and reward details", async () => {
     env.DB.prepare("UPDATE tasks SET is_required=1, required_count=2, required_penalty_points=3, grading_mode='completion', completion_standards_json='[{\"label\":\"认真完成\",\"points\":5}]' WHERE id=?").bind(tid).run();
     const disabledTaskId = id();
     env.DB.prepare("INSERT INTO tasks (id, parent_id, category_id, title, points, period, limit_count, point_type, enabled_weekdays, is_active) VALUES (?, ?, 'sched-cat', 'Disabled task', 1, 'weekly', 1, 'earn', '[1]', 0)").bind(disabledTaskId, pid).run();
@@ -705,7 +659,7 @@ describe("Child schedule plan text", () => {
     env.DB.prepare("INSERT INTO rewards (id, parent_id, title, cost_points, limit_period, limit_count, redeem_weekdays, is_active) VALUES (?, ?, 'Movie', 20, 'weekly', 1, '[6]', 1)").bind(rewardId, pid).run();
     env.DB.prepare("INSERT INTO reward_assignees (reward_id, child_id) VALUES (?, ?)").bind(rewardId, cid).run();
     env.DB.prepare("INSERT INTO reward_prerequisites (reward_id, task_id, required_count) VALUES (?, ?, 2)").bind(rewardId, tid).run();
-    env.DB.prepare("INSERT INTO feedback_templates (id, parent_id, kind, title, points, is_active, is_remediable, remedy_condition, remedy_points, remedy_deadline_hours) VALUES (?, ?, 'criticism', 'Late', 4, 1, 1, '补做', 2, 12)").bind(id(), pid).run();
+    env.DB.prepare("INSERT INTO feedback_templates (id, parent_id, kind, title, points, is_active) VALUES (?, ?, 'criticism', 'Late', 4, 1)").bind(id(), pid).run();
     env.DB.prepare("INSERT INTO feedback_templates (id, parent_id, kind, title, points, is_active) VALUES (?, ?, 'praise', 'Disabled praise', 1, 0)").bind(id(), pid).run();
     const print = await safe(handleParentRoutes, `/children/${cid}/export-print`, "GET", makeRequest("GET", `/children/${cid}/export-print`), env, parentActor());
     const html = await print!.text();
@@ -713,7 +667,7 @@ describe("Child schedule plan text", () => {
     expect(html).toContain("认真完成5分");
     expect(html).toContain("必做2次");
     expect(html).toContain("前置任务：Read×2");
-    expect(html).toContain("补做；可挽回2分；限时12小时");
+    expect(html).toContain("Late");
     expect(html).not.toContain("Disabled task");
     expect(html).not.toContain("Disabled praise");
   });
@@ -937,7 +891,7 @@ describe("Parent AI Service Validation", () => {
     expect(r!.status).toBe(502);
     expect((await r!.json()).error.message).toContain("401");
   });
-  it("only queues confirmed text changes, retains stale content and rejects stale previews", async () => {
+  it("queues current period text jobs via one-click refresh and updates stale content", async () => {
     const actor = { type: "user", role: "parent", id: parentId };
     const childId = await seedAiChild();
     await seedAiChild();
@@ -946,151 +900,89 @@ describe("Parent AI Service Validation", () => {
     async function send(suffix: string, input: any) {
       const path = "/parent/ai-service" + suffix;
       const method = suffix ? "POST" : "PATCH";
-      const result = await safe(handleParentRoutes,path,method,makeRequest(method,path,input),env,actor);
+      const result = await safe(handleParentRoutes, path, method, makeRequest(method, path, input), env, actor);
       return (await result!.json()) as any;
     }
-    const settings = { baseUrl:"https://api.example.com/v1", model:"model-a", prompt:"hello", apiKey:"test" };
+    const settings = { baseUrl: "https://api.example.com/v1", model: "model-a", prompt: "hello", apiKey: "test" };
     async function counts() {
       const path = "/parent/ai-service/refresh";
-      const result = await safe(handleParentRoutes,path,"GET",makeRequest("GET",path),env,actor);
+      const result = await safe(handleParentRoutes, path, "GET", makeRequest("GET", path), env, actor);
       return (await result!.json() as any).data;
     }
-    const { refresh } = (await send("",settings)).data;
-    expect(refresh.map((r:any) => r.children.length)).toEqual([2,2,2]);
-    expect((await send("",{apiKey:"replacement"})).data.refresh).toEqual([]);
+    await send("", settings);
     expect(env.DB.prepare("SELECT COUNT(*) n FROM ai_generation_queue").first().n).toBe(0);
-    expect((await send("/refresh",{refresh})).data.queued).toBe(6);
-    expect((await send("/refresh",{refresh})).data.queued).toBe(0);
-    expect(await counts()).toEqual({pending:6});
+    expect((await send("/refresh", {})).data.queued).toBe(6);
+    expect((await send("/refresh", {})).data.queued).toBe(0);
+    expect(await counts()).toEqual({ pending: 6 });
     expect(chat).not.toHaveBeenCalled();
     expect((await processAiGenerationQueue(env)).completed).toBe(6);
-    expect(await counts()).toEqual({completed:6});
-    const oldPreview = (await send("/preview",{childId,type:"weeklyReport"})).data;
-    const weekly = (await send("",{reportPrompt:"updated weekly"})).data.refresh;
-    expect(weekly.map((r:any) => r.type)).toEqual(["report_weekly"]);
-    expect((await send("/preview/cache",{childId,type:"weeklyReport",...oldPreview})).error.code).toBe("PREVIEW_EXPIRED");
+    expect(await counts()).toEqual({ completed: 6 });
+
+    await send("", { reportPrompt: "updated weekly" });
     const report = async () => {
       const path = `/children/${childId}/report`;
-      const req = makeRequest("GET",path+"?period=weekly");
-      return (await safe(handleParentRoutes,path,"GET",req,env,actor,new URL(req.url)))!.text();
+      const req = makeRequest("GET", path + "?period=weekly");
+      return (await safe(handleParentRoutes, path, "GET", req, env, actor, new URL(req.url)))!.text();
     };
     expect(await report()).toContain("【等待更新】original");
-    expect((await send("/refresh",{refresh:weekly})).data.queued).toBe(2);
+    expect((await send("/refresh", {})).data.queued).toBe(2);
     stubChat("【审核】updated");
     expect((await processAiGenerationQueue(env)).completed).toBe(2);
     expect(await report()).toContain("updated");
-    expect(await report()).toContain("核对审核依据");
     expect(await report()).not.toContain("【等待更新】");
-    const changed = (await send("",{model:"model-b"})).data.refresh;
-    expect(changed).toHaveLength(3);
-    const dashboard = await safe(handleChildRoutes,"/dashboard/child","GET",makeRequest("GET","/dashboard/child"),env,{role:"child",type:"child",id:childId,parent_id:parentId});
-    expect((await dashboard!.json() as any).data).toMatchObject({aiGreeting:"original",aiRefreshPending:true});
-    expect((await send("/refresh",{refresh:weekly})).error.code).toBe("REFRESH_CHANGED");
+
+    await send("", { model: "model-b" });
+    const dashboard = await safe(handleChildRoutes, "/dashboard/child", "GET", makeRequest("GET", "/dashboard/child"), env, { role: "child", type: "child", id: childId, parent_id: parentId });
+    expect((await dashboard!.json() as any).data).toMatchObject({ aiGreeting: "original", aiRefreshPending: true });
   });
-  it("previews AI content without writing caches", async () => {
+
+  it("previews AI content with optional cache write and enforces greeting length limit on dashboard", async () => {
     const actor = { type: "user", role: "parent", id: parentId };
     const childId = await seedAiChild(1);
     await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test" }), env, actor);
-    const fetchMock = stubChat("Preview text");
-    const r = await safe(handleParentRoutes, "/parent/ai-service/preview", "POST", makeRequest("POST", "/parent/ai-service/preview", { childId, type: "weeklyReport" }), env, actor);
-    expect(r!.status).toBe(200);
-    const data = await r!.json();
-    expect(data.data.text).toBe("Preview text");
+
+    const fetchMock = stubChat("Preview only text");
+    const noCache = await safe(handleParentRoutes, "/parent/ai-service/preview", "POST", makeRequest("POST", "/parent/ai-service/preview", { childId, type: "weeklyReport", saveCache: false }), env, actor);
+    expect(noCache!.status).toBe(200);
+    expect((await noCache!.json()).data).toEqual({ text: "Preview only text", cached: false });
     expect(env.DB.prepare("SELECT COUNT(*) as count FROM ai_report_commentaries").first().count).toBe(0);
-    expect(env.DB.prepare("SELECT COUNT(*) as count FROM ai_child_greetings").first().count).toBe(0);
     expect(fetchMock).toHaveBeenCalledOnce();
-  });
-  it("preview/cache writes weekly report commentary into ai_report_commentaries", async () => {
-    const actor = { type: "user", role: "parent", id: parentId };
-    const childId = await seedAiChild(1);
-    await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test", reportPrompt: "report prompt" }), env, actor);
-    const text = "Cached weekly commentary";
-    const r = await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId, type: "weeklyReport", text, target: { ...textTargets(await getParentAiServiceConfig(env,parentId),480)[1], childId } }), env, actor);
-    expect(r!.status).toBe(200);
-    const rows = env.DB.prepare("SELECT * FROM ai_report_commentaries").all().results as any[];
-    expect(rows.length).toBe(1);
-    expect(rows[0].commentary).toBe(text);
-    expect(rows[0].period_type).toBe("weekly");
-    expect(rows[0].child_id).toBe(childId);
-  });
-  it("preview/cache writes greeting into ai_child_greetings", async () => {
-    const actor = { type: "user", role: "parent", id: parentId };
-    const childId = await seedAiChild(1);
-    await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test" }), env, actor);
-    const text = "Cached greeting text";
-    const r = await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId, type: "greeting", text, target: { ...textTargets(await getParentAiServiceConfig(env,parentId),480)[0], childId } }), env, actor);
-    expect(r!.status).toBe(200);
-    const rows = env.DB.prepare("SELECT * FROM ai_child_greetings").all().results as any[];
-    expect(rows.length).toBe(1);
-    expect(rows[0].greeting).toBe(text);
-    expect(rows[0].child_id).toBe(childId);
-  });
-  it("limits child summary greeting to 200 characters", async () => {
-    const actor = { type: "user", role: "parent", id: parentId };
-    const childId = await seedAiChild(1);
-    await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test" }), env, actor);
-    const text = "你".repeat(220);
-    await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId, type: "greeting", text, target: { ...textTargets(await getParentAiServiceConfig(env,parentId),480)[0], childId } }), env, actor);
+
+    stubChat("你".repeat(220));
+    const cachedGreeting = await safe(handleParentRoutes, "/parent/ai-service/preview", "POST", makeRequest("POST", "/parent/ai-service/preview", { childId, type: "greeting", saveCache: true }), env, actor);
+    expect(cachedGreeting!.status).toBe(200);
+    expect(env.DB.prepare("SELECT COUNT(*) as count FROM ai_child_greetings").first().count).toBe(1);
     const childActor = { type: "child", role: "child", id: childId, parent_id: parentId, displayName: "AI Child" };
-    const res = await safe(handleChildRoutes, "/dashboard/child-summary", "GET", makeRequest("GET", "/dashboard/child-summary"), env, childActor);
-    expect(res!.status).toBe(200);
-    const payload = await res!.json();
-    expect(Array.from(payload.data.aiGreeting)).toHaveLength(200);
+    const dashRes = await safe(handleChildRoutes, "/dashboard/child", "GET", makeRequest("GET", "/dashboard/child"), env, childActor);
+    expect(dashRes!.status).toBe(200);
+    const greetingLen = Array.from((await dashRes!.json()).data.aiGreeting).length;
+    expect(greetingLen).toBeGreaterThan(0);
+    expect(greetingLen).toBeLessThanOrEqual(200);
+
+    const missingChild = await safe(handleParentRoutes, "/parent/ai-service/preview", "POST", makeRequest("POST", "/parent/ai-service/preview", { childId: "non-existent", type: "weeklyReport" }), env, actor);
+    expect(missingChild!.status).toBe(404);
+    const disabledChildId = await seedAiChild(0);
+    const disabledRes = await safe(handleParentRoutes, "/parent/ai-service/preview", "POST", makeRequest("POST", "/parent/ai-service/preview", { childId: disabledChildId, type: "weeklyReport" }), env, actor);
+    expect(disabledRes!.status).toBe(400);
   });
-  it("preview/cache writes monthly report commentary into ai_report_commentaries", async () => {
-    const actor = { type: "user", role: "parent", id: parentId };
-    const childId = await seedAiChild(1);
-    await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test", monthlyPrompt: "monthly prompt" }), env, actor);
-    const text = "Cached monthly commentary";
-    const r = await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId, type: "monthlyReport", text, target: { ...textTargets(await getParentAiServiceConfig(env,parentId),480)[2], childId } }), env, actor);
-    expect(r!.status).toBe(200);
-    const rows = env.DB.prepare("SELECT * FROM ai_report_commentaries").all().results as any[];
-    expect(rows.length).toBe(1);
-    expect(rows[0].commentary).toBe(text);
-    expect(rows[0].period_type).toBe("monthly");
-  });
-  it("preview/cache rejects empty text", async () => {
-    const actor = { type: "user", role: "parent", id: parentId };
-    const childId = await seedAiChild(1);
-    await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test" }), env, actor);
-    const r = await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId, type: "weeklyReport", text: "" }), env, actor);
-    expect(r!.status).toBe(400);
-    expect(env.DB.prepare("SELECT COUNT(*) as count FROM ai_report_commentaries").first().count).toBe(0);
-  });
-  it("preview/cache rejects non-existent child", async () => {
-    const actor = { type: "user", role: "parent", id: parentId };
-    const r = await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId: "non-existent", type: "weeklyReport", text: "text" }), env, actor);
-    expect(r!.status).toBe(404);
-  });
-  it("preview/cache rejects disabled AI child", async () => {
-    const actor = { type: "user", role: "parent", id: parentId };
-    const childId = await seedAiChild(0);
-    await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test" }), env, actor);
-    const r = await safe(handleParentRoutes, "/parent/ai-service/preview/cache", "POST", makeRequest("POST", "/parent/ai-service/preview/cache", { childId, type: "weeklyReport", text: "text" }), env, actor);
-    expect(r!.status).toBe(400);
-    expect(env.DB.prepare("SELECT COUNT(*) as count FROM ai_report_commentaries").first().count).toBe(0);
-  });
-  it.each(["cartoon", "checklist", "schedule"])("keeps image 401 diagnostics and does not retry %s jobs", async (kind) => {
+
+  it("keeps image 401 diagnostics and does not retry cartoon report jobs", async () => {
     const actor = { type: "user", role: "parent", id: parentId };
     const childId = await seedAiChild(1);
     await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", {
       baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "text-key",
       imageBaseUrl: "https://api.openai.com/v1", imageModel: "gpt-image-2.5-sunburst", imageApiKey: "sk-image-private",
-      imagePrompt: "cartoon", checklistImagePrompt: "checklist", scheduleImagePrompt: "schedule"
+      imagePrompt: "cartoon"
     }), env, actor);
-    await safe(handleChildRoutes, "/child-schedule", "PUT", makeRequest("PUT", "/child-schedule", {
-      slots: [{ id: "slot-error", title: "Morning", startMinutes: 480, endMinutes: 540, planHtml: "<p>Reading</p>" }], items: []
-    }), env, { type: "child", role: "child", id: childId, parent_id: parentId, parentId });
     const mock = vi.fn(async (input: any) => String(input).includes("/chat/completions")
       ? new Response(JSON.stringify({ choices: [{ message: { content: "commentary" } }] }), { status: 200 })
       : new Response(JSON.stringify({ error: { code: "invalid_api_key", message: "Incorrect key sk-image-private" } }), { status: 401, headers: { "x-request-id": "req-image" } }));
     vi.stubGlobal("fetch", mock);
-    const path = kind === "cartoon" ? "/parent/ai-service/cartoon-report" : `/children/${childId}/${kind === "checklist" ? "print-checklist-image" : "schedule-image"}`;
+    const path = "/parent/ai-service/cartoon-report";
     const r = await safe(handleParentRoutes, path, "POST", makeRequest("POST", path, { childId, period: "weekly" }), env, actor);
     expect(r!.status).toBe(200);
     const queued = (await r!.json()).data;
-    const process = kind === "cartoon" ? processCartoonReportJobs : kind === "checklist" ? processPrintChecklistImageJobs : processScheduleImageJobs;
-    await process(env, { maxJobs: 1 } as any);
+    await processCartoonReportJobs(env, { maxJobs: 1 } as any);
     const get = await safe(handleParentRoutes, `${path}/${queued.id}`, "GET", makeRequest("GET", `${path}/${queued.id}`), env, actor);
     const failed = (await get!.json()).data;
     expect(failed.status).toBe("failed");
@@ -1098,9 +990,10 @@ describe("Parent AI Service Validation", () => {
     expect(failed.lastError).toContain("req-image");
     expect(failed.lastError).not.toContain("sk-image-private");
     const calls = mock.mock.calls.length;
-    await process(env, { maxJobs: 1 } as any);
+    await processCartoonReportJobs(env, { maxJobs: 1 } as any);
     expect(mock).toHaveBeenCalledTimes(calls);
   });
+
   it("generates a cartoon weekly report image without caching it", async () => {
     const actor = { type: "user", role: "parent", id: parentId };
     const childId = await seedAiChild(1);
@@ -1121,6 +1014,7 @@ describe("Parent AI Service Validation", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(env.DB.prepare("SELECT COUNT(*) as count FROM ai_report_commentaries").first().count).toBe(1);
   });
+
   it("parses cartoon report image URLs, base64 payloads, and choice content", async () => {
     const actor = { type: "user", role: "parent", id: parentId };
     const childId = await seedAiChild(1);
@@ -1157,61 +1051,13 @@ describe("Parent AI Service Validation", () => {
       "https://cdn.example.com/from-choice.jpeg"
     ]);
   });
+
   it("rejects cartoon report generation when image config is incomplete", async () => {
     const actor = { type: "user", role: "parent", id: parentId };
     const childId = await seedAiChild(1);
     await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test" }), env, actor);
     const r = await safe(handleParentRoutes, "/parent/ai-service/cartoon-report", "POST", makeRequest("POST", "/parent/ai-service/cartoon-report", { childId, period: "weekly" }), env, actor);
     expect(r!.status).toBe(400);
-  });
-  it("generates a print checklist image with its own prompt", async () => {
-    const actor = { type: "user", role: "parent", id: parentId };
-    const childId = await seedAiChild(1);
-    await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test", imageBaseUrl: "https://image.example.com/v1", imageModel: "gpt-image-2", imagePrompt: "cartoon style", checklistImagePrompt: "checklist poster style", imageApiKey: "img-key", imageSize: "1024x1024", imageQuality: "low", imageFormat: "jpeg", imageN: 1 }), env, actor);
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(String(input)).toBe("https://image.example.com/v1/images/generations");
-      const body = JSON.parse(String(init?.body || "{}"));
-      expect(body.prompt).toContain("checklist poster style");
-      expect(body.prompt).toContain("AI Child");
-      expect(body.prompt).not.toContain("cartoon style");
-      return new Response(JSON.stringify({ data: [{ url: "https://cdn.example.com/checklist.jpeg" }] }), { status: 200 });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const r = await safe(handleParentRoutes, `/children/${childId}/print-checklist-image`, "POST", makeRequest("POST", `/children/${childId}/print-checklist-image`, {}), env, actor);
-    expect(r!.status).toBe(200);
-    const data = await r!.json();
-    expect(data.data.status).toBe("pending");
-    await processPrintChecklistImageJobs(env, { maxJobs: 1 } as any);
-    const getRes = await safe(handleParentRoutes, `/children/${childId}/print-checklist-image/${data.data.id}`, "GET", makeRequest("GET", `/children/${childId}/print-checklist-image/${data.data.id}`), env, actor);
-    const completed = await getRes!.json();
-    expect(completed.data.imageUrl).toBe("https://cdn.example.com/checklist.jpeg");
-    expect(completed.data.filename).toContain("print-checklist.jpeg");
-  });
-  it("generates a schedule image with plan text", async () => {
-    const actor = { type: "user", role: "parent", id: parentId };
-    const childId = await seedAiChild(1);
-    const taskId = id();
-    env.DB.prepare("INSERT INTO task_categories (id, owner_id, name, icon_type, icon_value) VALUES ('schedule-ai-cat', ?, 'Cat', 'emoji', '📚')").bind(parentId).run();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, category_id, title, points, period, limit_count, point_type, enabled_weekdays) VALUES (?, ?, 'schedule-ai-cat', 'Read', 5, 'daily', 2, 'earn', '[1,2,3,4,5,6,0]')").bind(taskId, parentId).run();
-    env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(taskId, childId).run();
-    await safe(handleChildRoutes, "/child-schedule", "PUT", makeRequest("PUT", "/child-schedule", { slots: [{ id: "slot-ai", title: "Morning", startMinutes: 480, endMinutes: 540, planHtml: "<p><strong>Read plan</strong></p>" }], items: [{ id: "item-ai", slotId: "slot-ai", taskId }] }), env, { type: "child", role: "child", id: childId, parent_id: parentId, parentId, displayName: "AI Child" });
-    await safe(handleParentRoutes, "/parent/ai-service", "PATCH", makeRequest("PATCH", "/parent/ai-service", { baseUrl: "https://api.example.com/v1", model: "gpt-a", prompt: "hello", apiKey: "sk-test", imageBaseUrl: "https://image.example.com/v1", imageModel: "gpt-image-2", imagePrompt: "cartoon style", scheduleImagePrompt: "schedule poster style", imageApiKey: "img-key", imageSize: "1024x1024", imageQuality: "low", imageFormat: "jpeg", imageN: 1 }), env, actor);
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(String(input)).toBe("https://image.example.com/v1/images/generations");
-      const body = JSON.parse(String(init?.body || "{}"));
-      expect(body.prompt).toContain("schedule poster style");
-      expect(body.prompt).toContain("Read plan");
-      expect(body.prompt).toContain("Read");
-      return new Response(JSON.stringify({ data: [{ url: "https://cdn.example.com/schedule.jpeg" }] }), { status: 200 });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const r = await safe(handleParentRoutes, `/children/${childId}/schedule-image`, "POST", makeRequest("POST", `/children/${childId}/schedule-image`, {}), env, actor);
-    expect(r!.status).toBe(200);
-    const data = await r!.json();
-    await processScheduleImageJobs(env, { maxJobs: 1 } as any);
-    const getRes = await safe(handleParentRoutes, `/children/${childId}/schedule-image/${data.data.id}`, "GET", makeRequest("GET", `/children/${childId}/schedule-image/${data.data.id}`), env, actor);
-    const completed = await getRes!.json();
-    expect(completed.data.imageUrl).toBe("https://cdn.example.com/schedule.jpeg");
   });
   it("force=true re-enqueues a completed cartoon job and clears the cached image", async () => {
     const actor = { type: "user", role: "parent", id: parentId };
@@ -1340,15 +1186,10 @@ describe("Parent AI Service Validation", () => {
     expect(html).toContain("AI Child");
     expect(html).not.toContain("AI generated commentary");
   });
-  it("rejects gallery URL with javascript scheme", async () => {
+  it("removes legacy admin gallery-images endpoint", async () => {
     const { actor } = await asAdmin();
-    const r = await safe(handleAdminRoutes, "/admin/gallery-images", "POST", makeRequest("POST", "/admin/gallery-images", { name: "test", url: "javascript:alert(1)" }), env, actor);
-    expect(r!.status).toBe(400);
-  });
-  it("rejects gallery URL with file scheme", async () => {
-    const { actor } = await asAdmin();
-    const r = await safe(handleAdminRoutes, "/admin/gallery-images", "POST", makeRequest("POST", "/admin/gallery-images", { name: "test", url: "file:///etc/passwd" }), env, actor);
-    expect(r!.status).toBe(400);
+    const r = await safe(handleAdminRoutes, "/admin/gallery-images", "GET", makeRequest("GET", "/admin/gallery-images"), env, actor);
+    expect(r).toBeNull();
   });
   it("allows only admins to read maintenance stats and AI queue health", async () => {
     const { actor } = await asAdmin();

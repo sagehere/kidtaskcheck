@@ -1,5 +1,5 @@
-import { FormEvent, lazy, Suspense, useEffect, useState } from 'react';
-import { Shield, Sparkles } from "lucide-react";
+import { Component, ErrorInfo, FormEvent, lazy, ReactNode, Suspense, useEffect, useState } from "react";
+import { RefreshCw, Shield, Sparkles } from "lucide-react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { Me } from "./types/api";
@@ -9,6 +9,40 @@ import { Field } from "./components/UI";
 const AdminApp = lazy(() => import("./AdminApp").then((m) => ({ default: m.AdminApp })));
 const ParentApp = lazy(() => import("./ParentApp").then((m) => ({ default: m.ParentApp })));
 const ChildApp = lazy(() => import("./ChildApp").then((m) => ({ default: m.ChildApp })));
+
+class AppErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; message: string }> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || "页面加载异常" };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("AppErrorBoundary caught error:", error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <main className="login-shell">
+          <section className="panel" style={{ maxWidth: 420, margin: "4rem auto", textAlign: "center" }}>
+            <h2>页面遇到了一点问题</h2>
+            <p className="muted">可能是版本已更新或网络中断，点击下方按钮重新加载即可恢复。</p>
+            {this.state.message && <small className="muted" style={{ display: "block", marginBottom: "1rem" }}>{this.state.message}</small>}
+            <button type="button" className="primary" onClick={() => window.location.reload()}>
+              <RefreshCw size={16} />
+              重新加载页面
+            </button>
+          </section>
+        </main>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function Login({ onDone }: { onDone: () => void }) {
   const [username, setUsername] = useState("");
@@ -59,8 +93,12 @@ function Login({ onDone }: { onDone: () => void }) {
   );
 }
 
-function AppShell({ children }: { children: React.ReactNode }) {
-  return <Suspense fallback={<div className="loading">加载中...</div>}>{children}</Suspense>;
+function AppShell({ children }: { children: ReactNode }) {
+  return (
+    <AppErrorBoundary>
+      <Suspense fallback={<div className="loading">加载中...</div>}>{children}</Suspense>
+    </AppErrorBoundary>
+  );
 }
 
 function App() {

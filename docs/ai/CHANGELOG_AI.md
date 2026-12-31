@@ -1,3 +1,23 @@
+# 2026-12-30
+
+- 类型：架构加固、性能工程优化与业务深度精简
+- 任务：结合工程与业务双维度审查结果，一次性完成安全/稳定性加固、前后端模块化与性能瘦身、CI/Docker 工程门禁及业务流程精简，所有变更保留在本地供检阅。
+- 修改文件：
+  - 安全与稳定性：`server/api/lib/security.js`、`server/index.mjs`、`server/runtime-env.mjs`、`server/sqlite-db.mjs`、`server/scheduler.mjs`、`server/scheduler-tick.mjs`、`server/api/router.mjs`、`server/api/routes/{auth,admin,parent,child,shared}.js`、`server/api/ai/providers.js`、`scripts/sqlite-migrate.mjs`。
+  - 业务精简与拆分：`migrations/0049_business_simplification.sql`、`server/api/lib/{task-sets,config-port,reports}.js`、`server/api/leave.js`、`server/api/trial.js`、`server/api/utils.js`、`server/api/ai/{cache,cartoon-queue,orchestrator,scheduled,prompt,index}.js`；删除 `server/api/{delivery,push,rotation,drafts}.js`、`src/components/{Delivery,Rotation,TaskDrafts}.tsx`、`public/parent-push.js`、`tests/long-term.test.ts`。
+  - 前端瘦身与模块化：`scripts/build-emoji-data.mjs`、`src/lib/emojiData.ts`、`src/components/EmojiSelect.tsx`、`src/App.tsx`、`src/AdminApp.tsx`、`src/ChildApp.tsx`、`src/ParentApp.tsx`、`src/parent/{shared,TodayPanels,FamilyPanels,RulesPanels,ReportsPanels,SettingsPanels}.tsx`、`src/components/{Leave,LedgerModal,UI}.tsx`、`src/lib/ledgerView.ts`、`src/api/client.ts`、`src/types/api.ts`。
+  - 工程化与部署：`scripts/sync-domain.mjs`、`src/lib/domain.js`、`vite.config.mjs`、`package.json`、`package-lock.json`、`Dockerfile`、`docker-compose.yml`、`.github/workflows/{ci,docker-image}.yml`。
+  - 测试与文档：新增 `tests/security-hardening.test.ts`，同步全部既有测试及 `docs/ai/{PROJECT_INDEX,FEATURE_INDEX,CHANGELOG_AI}.md`、`README.md`、`DOCKER_DEPLOY.md`、`USER_MANUAL.md`。
+- 行为摘要：
+  - 安全/稳定：修复打印报表 XSS 并补全全局安全头与 CSP；全面封堵 SSRF（IPv6、CGNAT、十进制 IP、0.0.0.0、DNS 内网解析）；默认仅信任 `req.socket.remoteAddress`（`TRUST_PROXY=true` 才读代理头）；`sessions.token` 改为 SHA-256 哈希存储（兼容旧明文平滑升级）；密码最低 6 位且恒定时间校验，改密吊销旧会话；支持 `DATA_ENCRYPTION_KEY` AES-256-GCM 静态加密 AI API Key；增加优雅停机、多 `Set-Cookie`、畸形 URI 返回 400、2MB JSON 限制、事务化迁移、调度防重入锁与 SQLite LRU 语句缓存。
+  - 性能/前端：`AppErrorBoundary` 全局兜底；`ChildApp` 隔离 `DeadlineCountdown` 消除每秒全局重渲染；`EmojiSelect` 产物从 1,313 kB 缩减至 34.01 kB；`ParentApp` 按 5 个工作区模块化拆分。
+  - 业务精简：仅保留站内通知中心；AI 保留文本 AI + 周/月报漫画绘图；直接删除多孩轮值、管理员图库、配置组、AI 任务草稿、清单/日程绘图、家庭合作目标、今日批量免扣、冻结/补救状态机；任务集改为“基础分即发 + 集齐额外奖励”；昨日回顾改为非阻塞可选提醒；请假改为一步直达；日程改为纯文本；配置仅保留 JSON 备份导出/事务覆盖导入/清空。
+- 验证：
+  - `npm run check:domain && npm run check:server && npm run build`（0 报错、0 chunk 告警）
+  - `TZ=UTC npm test`（24 个测试文件、242 项通过）
+  - `TZ=Asia/Shanghai npm test`（24 个测试文件、242 项通过）
+  - 临时 SQLite 迁移/校验（50 条迁移 `integrity: ok`、`foreignKeyViolations: 0`）与独立 Node HTTP 冒烟测试通过。
+
 # 2026-09-09
 
 - 类型：功能优化

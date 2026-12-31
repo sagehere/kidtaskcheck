@@ -5,7 +5,6 @@ import { Empty, formatSource } from "./UI";
 import { groupLedgerRows, LEDGER_FILTERS, LedgerFilter, ledgerDisplayTime } from "../lib/ledgerView";
 
 function amountText(row: LedgerRow) {
-  if (row.freeze_status === "frozen") return `预扣冻结${row.frozen_amount || 0}`;
   return `${row.amount >= 0 ? "+" : ""}${row.amount}`;
 }
 
@@ -18,7 +17,7 @@ function kindText(row: LedgerRow) {
 }
 
 function LedgerRowItem({ row }: { row: LedgerRow }) {
-  const isPositive = row.freeze_status !== "frozen" && Number(row.amount || 0) >= 0;
+  const isPositive = Number(row.amount || 0) >= 0;
   return (
     <article className="ledger-row">
       <div className={`ledger-amount ${isPositive ? "positive" : "negative"}`}>{amountText(row)}</div>
@@ -32,13 +31,6 @@ function LedgerRowItem({ row }: { row: LedgerRow }) {
           {row.actorLabel && <span>操作者：{row.actorLabel}</span>}
           {row.period_key && <span>{row.period_key}</span>}
         </div>
-        {row.remedy_condition && (
-          <small className="ledger-detail">
-            补救：{row.remedy_condition}
-            {row.remedy_points ? ` · 可挽回 ${row.remedy_points} 分` : ""}
-            {row.localRemedyDeadlineAt ? ` · 截止 ${row.localRemedyDeadlineAt}` : ""}
-          </small>
-        )}
       </div>
     </article>
   );

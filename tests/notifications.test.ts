@@ -79,12 +79,12 @@ VALUES
 
   it("returns a clear 400 for malformed JSON bodies", async () => {
     const actor = { type: "user", role: "parent", id: pid, displayName: "P" };
-    const req = new Request("http://localhost/api/config-groups", {
+    const req = new Request("http://localhost/api/config/import", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: "{"
     });
-    const res = await safe(handleSharedRoutes, "/config-groups", "POST", req, env, actor, new URL(req.url));
+    const res = await safe(handleSharedRoutes, "/config/import", "POST", req, env, actor, new URL(req.url));
     expect(res!.status).toBe(400);
     expect(await res!.json()).toMatchObject({ error: { code: "BAD_REQUEST" } });
   });

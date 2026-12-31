@@ -1,6 +1,6 @@
-import { actorFromRequest, bootstrap, childDailyReviewRequired, fail, logSystemError, timezoneOffsetMinutes, validateNonGetRequest } from "./utils.js";
+import { actorFromRequest, bootstrap, fail, logSystemError, validateNonGetRequest } from "./utils.js";
+import { AiProviderError } from "./ai/providers.js";
 import { handleAuthRoutes } from "./routes/auth.js";
-import { deliveryRoute } from "./delivery.js";
 import { handleAdminRoutes } from "./routes/admin.js";
 import { handleParentRoutes } from "./routes/parent.js";
 import { handleChildRoutes } from "./routes/child.js";
@@ -14,15 +14,7 @@ async function route(request, env, ctx) {
     const url = new URL(request.url);
     const path = `/${(url.pathname.replace(/^\/api\/?/, "") || "").replace(/^\/|\/$/g, "")}`;
     const method = request.method;
-    if(path==="/events") return deliveryRoute(path,method,request,env,null);
     const actor = await actorFromRequest(request, env);
-    if(path==="/parent/delivery"||path==="/parent/delivery/summary")
-        return deliveryRoute(path,method,request,env,actor);
-    const isDailyReviewAck = path === "/child-daily-review/acknowledge" && method === "PATCH";
-    if (actor?.role === "child" && method !== "GET" && method !== "HEAD" && path !== "/auth/logout" && !isDailyReviewAck) {
-        if (await childDailyReviewRequired(env, actor.id, await timezoneOffsetMinutes(env)))
-            return fail("DAILY_REVIEW_REQUIRED", "请先签收昨日表现回顾", 423);
-    }
 
     const result =
         (await handleAuthRoutes(path, method, request, env, actor)) ||
@@ -43,6 +35,8 @@ export async function handleApiRequest(request, env, ctx) {
     catch (error) {
         if (error instanceof Response)
             return error;
+        if (error instanceof AiProviderError)
+            return fail(error.code, error.message, error.code === "AI_TIMEOUT" ? 504 : 502);
         const msg = String(error?.message || error || "");
         if (msg.includes("UNIQUE constraint")) {
             console.error("Constraint violation:", msg);

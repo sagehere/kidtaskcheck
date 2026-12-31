@@ -20,10 +20,13 @@ for (const file of files) {
   if (applied.has(file)) continue;
   const sql = readFileSync(join(migrationsDir, file), "utf8");
   try {
+    db.exec("BEGIN IMMEDIATE");
     db.exec(sql);
     db.prepare("INSERT INTO __vps_migrations (name) VALUES (?)").bind(file).run();
+    db.exec("COMMIT");
     console.log(`applied ${file}`);
   } catch (error) {
+    try { db.exec("ROLLBACK"); } catch {}
     console.error(`failed ${file}:`, error?.message || error);
     process.exitCode = 1;
     break;

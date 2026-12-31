@@ -2,7 +2,7 @@ import { timezoneOffsetMinutes, oncePerDb } from "../utils.js";
 import { periodKey } from "../../../src/lib/domain.js";
 import { previousCompletedReportRange } from "./orchestrator.js";
 import { ensureAiGenerationQueue, enqueueScheduledAiJobs, processAiGenerationQueue } from "./queue.js";
-import { processCartoonReportJobs, processPrintChecklistImageJobs, processScheduleImageJobs } from "./cartoon-queue.js";
+import { processCartoonReportJobs } from "./cartoon-queue.js";
 
 async function ensureAiScheduledRefreshRunsNow(env) {
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS ai_scheduled_refresh_runs (
@@ -41,12 +41,12 @@ async function runJob(env, jobType, periodKey, triggeredAt, children, enqueueJob
     await ensureAiScheduledRefreshRuns(env);
     await ensureAiGenerationQueue(env);
     return env.DB.transaction(async () => {
-        const previous = await env.DB.prepare("SELECT status FROM ai_scheduled_refresh_runs WHERE job_type=? AND period_key=?").bind(jobType,periodKey).first();
-        if (previous?.status === 'completed') return { jobType,periodKey,skipped:true,enqueued:0,existing:0 };
-        await env.DB.prepare("INSERT OR IGNORE INTO ai_scheduled_refresh_runs (job_type,period_key,status,triggered_at) VALUES (?,?,'processing',?)").bind(jobType,periodKey,triggeredAt).run();
+        const previous = await env.DB.prepare("SELECT status FROM ai_scheduled_refresh_runs WHERE job_type=? AND period_key=?").bind(jobType, periodKey).first();
+        if (previous?.status === "completed") return { jobType, periodKey, skipped: true, enqueued: 0, existing: 0 };
+        await env.DB.prepare("INSERT OR IGNORE INTO ai_scheduled_refresh_runs (job_type,period_key,status,triggered_at) VALUES (?,?,'processing',?)").bind(jobType, periodKey, triggeredAt).run();
         const result = await enqueueScheduledAiJobs(env, children, enqueueJobs);
-        await completeRun(env, jobType, periodKey, { success:result.enqueued+result.existing,failed:0,lastError:'' },triggeredAt);
-        return { jobType,periodKey,skipped:false,...result };
+        await completeRun(env, jobType, periodKey, { success: result.enqueued + result.existing, failed: 0, lastError: "" }, triggeredAt);
+        return { jobType, periodKey, skipped: false, ...result };
     });
 }
 
@@ -58,11 +58,10 @@ export async function runScheduledAiRefresh(env, scheduledAt = new Date()) {
     const jobs = [];
     const dailyKey = periodKey("daily", triggeredAt, offset);
     await ensureAiScheduledRefreshRuns(env);
-    // Old greetings have no value today; interrupted reports still need their batch completed.
-    await env.DB.prepare("UPDATE ai_scheduled_refresh_runs SET status='completed', completed_at=? WHERE job_type='greeting_daily' AND period_key<? AND status='processing'").bind(triggeredAt,dailyKey).run();
+    await env.DB.prepare("UPDATE ai_scheduled_refresh_runs SET status='completed', completed_at=? WHERE job_type='greeting_daily' AND period_key<? AND status='processing'").bind(triggeredAt, dailyKey).run();
     const interrupted = await env.DB.prepare("SELECT job_type,period_key FROM ai_scheduled_refresh_runs WHERE status='processing' AND job_type IN ('report_weekly','report_monthly') ORDER BY triggered_at LIMIT 20").all();
     for (const run of interrupted.results) {
-        jobs.push(await runJob(env,run.job_type,run.period_key,triggeredAt,children,[{ type:run.job_type,periodKey:run.period_key }]));
+        jobs.push(await runJob(env, run.job_type, run.period_key, triggeredAt, children, [{ type: run.job_type, periodKey: run.period_key }]));
     }
     jobs.push(
         await runJob(env, "greeting_daily", dailyKey, triggeredAt, children, [
@@ -90,7 +89,5 @@ export async function runScheduledAiRefresh(env, scheduledAt = new Date()) {
 
     const queue = await processAiGenerationQueue(env, { offset, ranges: queueRanges });
     const cartoonQueue = await processCartoonReportJobs(env);
-    const printChecklistQueue = await processPrintChecklistImageJobs(env);
-    const scheduleImageQueue = await processScheduleImageJobs(env);
-    return { skipped: jobs.length === 0, reason: jobs.length ? "" : "no_due_jobs", jobs, queue, cartoonQueue, printChecklistQueue, scheduleImageQueue };
+    return { skipped: jobs.length === 0, reason: jobs.length ? "" : "no_due_jobs", jobs, queue, cartoonQueue };
 }

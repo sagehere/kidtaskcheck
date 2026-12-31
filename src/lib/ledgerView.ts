@@ -1,12 +1,11 @@
 import { LedgerRow } from "../types/api";
 
-export type LedgerFilter = "all" | "income" | "expense" | "frozen" | "task" | "reward" | "feedback" | "required";
+export type LedgerFilter = "all" | "income" | "expense" | "task" | "reward" | "feedback" | "required";
 
 export const LEDGER_FILTERS: { value: LedgerFilter; label: string }[] = [
   { value: "all", label: "全部" },
   { value: "income", label: "收入" },
   { value: "expense", label: "支出" },
-  { value: "frozen", label: "冻结/补救" },
   { value: "task", label: "任务" },
   { value: "reward", label: "奖励" },
   { value: "feedback", label: "反馈" },
@@ -43,11 +42,10 @@ export function ledgerMatchesFilter(row: LedgerRow, filter: LedgerFilter) {
   if (filter === "all") return true;
   if (filter === "income") return Number(row.amount || 0) > 0;
   if (filter === "expense") return Number(row.amount || 0) < 0;
-  if (filter === "frozen") return !!row.freeze_status || Number(row.frozen_amount || 0) > 0 || !!row.remedy_condition;
-  if (filter === "task") return row.source_type === "task";
+  if (filter === "task") return row.source_type === "task" || row.source_type === "task_set" || row.source_type === "task_set_bonus";
   if (filter === "reward") return ["reward", "reward_cancel", "reward_refund"].includes(row.source_type);
   if (filter === "feedback") return ["praise", "criticism", "feedback_recall"].includes(row.source_type);
-  if (filter === "required") return row.source_type === "task_required_penalty";
+  if (filter === "required") return row.source_type === "task_required_penalty" || row.source_type === "task_required_penalty_refund";
   return true;
 }
 
@@ -58,10 +56,9 @@ export function ledgerSummary(rows: LedgerRow[]) {
       if (amount > 0) summary.income += amount;
       if (amount < 0) summary.expense += Math.abs(amount);
       summary.net += amount;
-      if (row.freeze_status === "frozen") summary.frozen += Math.abs(Number(row.frozen_amount || 0));
       return summary;
     },
-    { income: 0, expense: 0, net: 0, frozen: 0 }
+    { income: 0, expense: 0, net: 0 }
   );
 }
 

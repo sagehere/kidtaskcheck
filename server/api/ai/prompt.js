@@ -127,7 +127,6 @@ export function buildDailyGreetingPrompt(child, report, config, assignments) {
     const taskNames = [...new Set(report.tasks.filter((t) => t.status === "approved").map((t) => t.title))];
     const praiseCount = report.feedback.filter((f) => f.source_type === "praise").length;
     const criticismCount = report.feedback.filter((f) => f.source_type === "criticism").length;
-    const frozenCriticismCount = report.feedback.filter((f) => f.source_type === "criticism" && f.freeze_status === "frozen").length;
     const netPoints = report.ledger.reduce((sum, r) => sum + Number(r.amount || 0), 0);
     const achievementTitles = report.achievements.map((a) => a.title);
     const age = child.birth_date ? Math.floor((Date.now() - new Date(child.birth_date).getTime()) / 31557600000) : null;
@@ -137,7 +136,7 @@ export function buildDailyGreetingPrompt(child, report, config, assignments) {
     if (age !== null && Number.isFinite(age)) parts.push(`年龄：${age}岁`);
     parts.push(`任务：通过 ${approved} 项，待审核 ${pending} 项，未通过 ${rejected} 项。`);
     if (taskNames.length) parts.push(`完成的任务：${taskNames.join("、")}。`);
-    parts.push(`表扬 ${praiseCount} 次，批评 ${criticismCount} 次，其中待补救批评 ${frozenCriticismCount} 次。`);
+    parts.push(`表扬 ${praiseCount} 次，批评 ${criticismCount} 次。`);
     parts.push(`上一日积分变化：${netPoints > 0 ? "+" : ""}${netPoints}。`);
     if (report.rewards.length) parts.push(`奖励记录：${report.rewards.map((r) => r.title).filter(Boolean).join("、")}。`);
     if (achievementTitles.length) parts.push(`解锁成就：${achievementTitles.join("、")}。`);

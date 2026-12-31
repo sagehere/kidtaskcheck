@@ -128,106 +128,31 @@ describe("Task 33: Points Ledger", () => {
     expect(recallNotification.sourceLabel).toContain("Great job");
   });
 
-  it("remediable criticism freezes points until parent confirms remedy", async () => {
-    const parentActor = { type: "user", role: "parent", id: pid, displayName: "TP" };
-    const childActor = { type: "child", role: "child", id: cid, parent_id: pid, displayName: "TC" };
-    const templateId = id();
-    env.DB.prepare("INSERT INTO feedback_templates (id, parent_id, kind, title, description, points, icon_type, icon_value, is_active, is_remediable, remedy_condition, remedy_points, remedy_deadline_hours) VALUES (?, ?, 'criticism', 'Clean desk', '', 10, 'emoji', '!', 1, 1, '整理书桌', 6, 24)")
-      .bind(templateId, pid)
-      .run();
-
-    const feedbackReq = makeRequest("POST", `/children/${cid}/feedback-events`, { templateId });
-    const feedbackRes = await safe(handleParentRoutes, norm(new URL(feedbackReq.url).pathname), "POST", feedbackReq, env, parentActor);
-    expect(feedbackRes!.status).toBe(200);
-    const frozen = env.DB.prepare("SELECT id, amount, frozen_amount, freeze_status FROM point_ledger WHERE child_id=? AND source_type='criticism'").bind(cid).first() as any;
-    expect(Number(frozen.amount)).toBe(0);
-    expect(Number(frozen.frozen_amount)).toBe(10);
-    expect(frozen.freeze_status).toBe("frozen");
-    const balance = env.DB.prepare("SELECT COALESCE(SUM(amount),0) as b FROM point_ledger WHERE child_id=?").bind(cid).first() as any;
-    expect(Number(balance.b)).toBe(0);
-
-    const childDashReq = makeRequest("GET", "/dashboard/child");
-    const childDashRes = await safe(handleChildRoutes, norm(new URL(childDashReq.url).pathname), "GET", childDashReq, env, childActor, new URL(childDashReq.url));
-    const childDash = await childDashRes!.json();
-    expect(childDash.data.balance).toBe(0);
-    expect(childDash.data.frozenPoints).toBe(10);
-    expect(childDash.data.remedyCriticisms).toHaveLength(1);
-    expect(childDash.data.remedyCriticisms[0].remedyCondition).toBe("整理书桌");
-
-    const parentDashReq = makeRequest("GET", "/dashboard/parent");
-    const parentDashRes = await safe(handleSharedRoutes, norm(new URL(parentDashReq.url).pathname), "GET", parentDashReq, env, parentActor, new URL(parentDashReq.url));
-    const parentDash = await parentDashRes!.json();
-    expect(parentDash.data.children[0].frozenPoints).toBe(10);
-    expect(parentDash.data.remedyCriticisms).toHaveLength(1);
-    expect(parentDash.data.remedyCriticisms[0].childId).toBe(cid);
-
-    const remedyReq = makeRequest("PATCH", `/feedback-events/${frozen.id}/remedy`, {});
-    const remedyRes = await safe(handleSharedRoutes, norm(new URL(remedyReq.url).pathname), "PATCH", remedyReq, env, parentActor);
-    expect(remedyRes!.status).toBe(200);
-    const remedied = env.DB.prepare("SELECT amount, effective_amount, freeze_status, remedied_at, settled_at FROM point_ledger WHERE id=?").bind(frozen.id).first() as any;
-    expect(Number(remedied.amount)).toBe(-4);
-    expect(Number(remedied.effective_amount)).toBe(-4);
-    expect(remedied.freeze_status).toBe("remedied");
-    expect(remedied.remedied_at).toBeTruthy();
-    expect(remedied.settled_at).toBeTruthy();
-
-    const afterRemedyDashReq = makeRequest("GET", "/dashboard/child");
-    const afterRemedyDashRes = await safe(handleChildRoutes, norm(new URL(afterRemedyDashReq.url).pathname), "GET", afterRemedyDashReq, env, childActor, new URL(afterRemedyDashReq.url));
-    const afterRemedyDash = await afterRemedyDashRes!.json();
-    expect(afterRemedyDash.data.balance).toBe(-4);
-    expect(afterRemedyDash.data.frozenPoints).toBe(0);
-    expect(afterRemedyDash.data.remedyCriticisms).toHaveLength(0);
-  });
-
-  it("expired remediable criticism settles as a real deduction and leaves child remedy cards", async () => {
-    const parentActor = { type: "user", role: "parent", id: pid, displayName: "TP" };
-    const childActor = { type: "child", role: "child", id: cid, parent_id: pid, displayName: "TC" };
-    const templateId = id();
-    env.DB.prepare("INSERT INTO feedback_templates (id, parent_id, kind, title, description, points, icon_type, icon_value, is_active, is_remediable, remedy_condition, remedy_points, remedy_deadline_hours) VALUES (?, ?, 'criticism', 'Late', '', 7, 'emoji', '!', 1, 1, '说明原因', 3, 1)")
-      .bind(templateId, pid)
-      .run();
-    const feedbackReq = makeRequest("POST", `/children/${cid}/feedback-events`, { templateId });
-    const feedbackRes = await safe(handleParentRoutes, norm(new URL(feedbackReq.url).pathname), "POST", feedbackReq, env, parentActor);
-    expect(feedbackRes!.status).toBe(200);
-    const frozen = env.DB.prepare("SELECT id FROM point_ledger WHERE child_id=? AND source_type='criticism'").bind(cid).first() as any;
-    env.DB.prepare("UPDATE point_ledger SET remedy_deadline_at='2000-01-01T00:00:00.000Z' WHERE id=?").bind(frozen.id).run();
-
-    const dashboardReq = makeRequest("GET", "/dashboard/child");
-    const dashboardRes = await safe(handleChildRoutes, norm(new URL(dashboardReq.url).pathname), "GET", dashboardReq, env, childActor, new URL(dashboardReq.url));
-    const dashboard = await dashboardRes!.json();
-    expect(dashboard.data.remedyCriticisms).toHaveLength(0);
-    const settled = env.DB.prepare("SELECT amount, effective_amount, freeze_status, settled_at FROM point_ledger WHERE id=?").bind(frozen.id).first() as any;
-    expect(Number(settled.amount)).toBe(-7);
-    expect(Number(settled.effective_amount)).toBe(-7);
-    expect(settled.freeze_status).toBe("settled");
-    expect(settled.settled_at).toBeTruthy();
-  });
-
-  it("balance returns available points excluding frozen amount", async () => {
+  it("criticism deducts points immediately without freezing and can be recalled", async () => {
     const parentActor = { type: "user", role: "parent", id: pid, displayName: "TP" };
     const childActor = { type: "child", role: "child", id: cid, parent_id: pid, displayName: "TC" };
     env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 100, 'manual', 'seed', '2026-06-03')").bind(id(), cid, pid).run();
-
     const templateId = id();
-    env.DB.prepare("INSERT INTO feedback_templates (id, parent_id, kind, title, description, points, icon_type, icon_value, is_active, is_remediable, remedy_condition, remedy_points, remedy_deadline_hours) VALUES (?, ?, 'criticism', 'Clean desk', '', 80, 'emoji', '!', 1, 1, '整理书桌', 60, 24)")
+    env.DB.prepare("INSERT INTO feedback_templates (id, parent_id, kind, title, description, points, icon_type, icon_value, is_active) VALUES (?, ?, 'criticism', 'Clean desk', '', 10, 'emoji', '!', 1)")
       .bind(templateId, pid)
       .run();
 
     const feedbackReq = makeRequest("POST", `/children/${cid}/feedback-events`, { templateId });
     const feedbackRes = await safe(handleParentRoutes, norm(new URL(feedbackReq.url).pathname), "POST", feedbackReq, env, parentActor);
     expect(feedbackRes!.status).toBe(200);
+    const row = env.DB.prepare("SELECT id, amount FROM point_ledger WHERE child_id=? AND source_type='criticism'").bind(cid).first() as any;
+    expect(Number(row.amount)).toBe(-10);
 
     const childDashReq = makeRequest("GET", "/dashboard/child");
     const childDashRes = await safe(handleChildRoutes, norm(new URL(childDashReq.url).pathname), "GET", childDashReq, env, childActor, new URL(childDashReq.url));
-    const childDash = await childDashRes!.json();
-    expect(childDash.data.balance).toBe(20);
-    expect(childDash.data.frozenPoints).toBe(80);
+    expect((await childDashRes!.json()).data.balance).toBe(90);
 
-    const parentDashReq = makeRequest("GET", "/dashboard/parent");
-    const parentDashRes = await safe(handleSharedRoutes, norm(new URL(parentDashReq.url).pathname), "GET", parentDashReq, env, parentActor, new URL(parentDashReq.url));
-    const parentDash = await parentDashRes!.json();
-    expect(parentDash.data.children[0].balance).toBe(20);
-    expect(parentDash.data.children[0].frozenPoints).toBe(80);
+    const recallReq = makeRequest("PATCH", `/feedback-events/${row.id}/recall`, {});
+    const recallRes = await safe(handleSharedRoutes, norm(new URL(recallReq.url).pathname), "PATCH", recallReq, env, parentActor);
+    expect(recallRes!.status).toBe(200);
+
+    const afterDashRes = await safe(handleChildRoutes, norm(new URL(childDashReq.url).pathname), "GET", childDashReq, env, childActor, new URL(childDashReq.url));
+    expect((await afterDashRes!.json()).data.balance).toBe(100);
   });
 });
 
@@ -286,45 +211,6 @@ describe("Required Task Penalties", () => {
     expect(penaltyRow).toBeTruthy();
     expect(penaltyRow.sourceTypeLabel).toBe("必做扣分");
     expect(penaltyRow.sourceLabel).toBe("任务：TT");
-  });
-
-  it("freezes a remediable required penalty until parent confirms it", async () => {
-    tid = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, required_remedy_enabled, required_remedy_condition, required_remedy_points, required_remedy_deadline_hours, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 2, 5, 1, '整理书包', 3, 24, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid, pid).run();
-    env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
-    env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 10, 'manual', 'seed', '2026-06-03')").bind(id(), cid, pid).run();
-    const { settleRequiredTaskPenalties } = await import("../server/api/utils.js");
-    await settleRequiredTaskPenalties(env);
-    const frozen = env.DB.prepare("SELECT id, amount, frozen_amount, freeze_status, remedy_condition, remedy_points FROM point_ledger WHERE child_id=? AND source_type='task_required_penalty'").bind(cid).first() as any;
-    expect(frozen).toMatchObject({ amount: 0, frozen_amount: 5, freeze_status: "frozen", remedy_condition: "整理书包", remedy_points: 3 });
-
-    const childActor = { type: "child", role: "child", id: cid, parent_id: pid, displayName: "TC" };
-    const childDashReq = makeRequest("GET", "/dashboard/child");
-    const childDashRes = await safe(handleChildRoutes, norm(new URL(childDashReq.url).pathname), "GET", childDashReq, env, childActor, new URL(childDashReq.url));
-    const childDash = await childDashRes!.json();
-    expect(childDash.data.balance).toBe(5);
-    expect(childDash.data.frozenPoints).toBe(5);
-    expect(childDash.data.requiredPenaltyRemedies).toHaveLength(1);
-
-    const parentActor = { type: "user", role: "parent", id: pid };
-    const remedyReq = makeRequest("PATCH", `/task-required-penalties/${frozen.id}/remedy`, {});
-    const remedyRes = await safe(handleSharedRoutes, norm(new URL(remedyReq.url).pathname), "PATCH", remedyReq, env, parentActor);
-    expect(remedyRes!.status).toBe(200);
-    const remedied = env.DB.prepare("SELECT amount, effective_amount, freeze_status FROM point_ledger WHERE id=?").bind(frozen.id).first() as any;
-    expect(remedied).toMatchObject({ amount: -2, effective_amount: -2, freeze_status: "remedied" });
-  });
-
-  it("settles an expired remediable required penalty", async () => {
-    tid = id();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, title, points, period, limit_count, point_type, enabled_weekdays, category_id, is_required, required_count, required_penalty_points, required_remedy_enabled, required_remedy_condition, required_remedy_points, required_remedy_deadline_hours, created_at, updated_at) VALUES (?, ?, 'TT', 10, 'daily', 10, 'earn', '[1,2,3,4,5,6,0]', 'cat-1', 1, 1, 4, 1, '整理书包', 4, 24, '2026-06-10T00:00:00.000Z', '2026-06-10T00:00:00.000Z')").bind(tid, pid).run();
-    env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
-    env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, period_key) VALUES (?, ?, ?, 10, 'manual', 'seed', '2026-06-03')").bind(id(), cid, pid).run();
-    const { settleRequiredTaskPenalties, settleExpiredCriticismFreezes } = await import("../server/api/utils.js");
-    await settleRequiredTaskPenalties(env);
-    const frozen = env.DB.prepare("SELECT id FROM point_ledger WHERE child_id=? AND source_type='task_required_penalty'").bind(cid).first() as any;
-    env.DB.prepare("UPDATE point_ledger SET remedy_deadline_at='2000-01-01T00:00:00.000Z' WHERE id=?").bind(frozen.id).run();
-    await settleExpiredCriticismFreezes(env);
-    expect(env.DB.prepare("SELECT amount, freeze_status FROM point_ledger WHERE id=?").bind(frozen.id).first()).toMatchObject({ amount: -4, freeze_status: "settled" });
   });
 
   it("does not deduct previous period for newly created required tasks", async () => {
@@ -620,12 +506,12 @@ describe("Ledger view helpers", () => {
     const rows = [
       { id: "income", amount: 8, source_type: "task", note: "", created_at: "2026-06-13T02:00:00.000Z", localCreatedAt: "2026-06-13 10:00:00" },
       { id: "penalty", amount: -3, source_type: "task_required_penalty", note: "", created_at: "2026-06-13T01:00:00.000Z", localCreatedAt: "2026-06-13 09:00:00" },
-      { id: "frozen", amount: 0, source_type: "criticism", note: "", created_at: "2026-06-12T11:00:00.000Z", localCreatedAt: "2026-06-12 19:00:00", freeze_status: "frozen", frozen_amount: 5 }
+      { id: "crit", amount: -5, source_type: "criticism", note: "", created_at: "2026-06-12T11:00:00.000Z", localCreatedAt: "2026-06-12 19:00:00" }
     ] as any[];
 
-    expect(ledgerSummary(rows)).toEqual({ income: 8, expense: 3, net: 5, frozen: 5 });
+    expect(ledgerSummary(rows)).toEqual({ income: 8, expense: 8, net: 0 });
     expect(ledgerMatchesFilter(rows[1], "required")).toBe(true);
-    expect(ledgerMatchesFilter(rows[2], "frozen")).toBe(true);
+    expect(ledgerMatchesFilter(rows[2], "feedback")).toBe(true);
     const groups = groupLedgerRows(rows, "all", new Date("2026-06-13T12:00:00.000Z"));
     expect(groups.map((group) => group.label)).toEqual(["今天", "昨天"]);
     expect(groups[0].rows.map((row) => row.id)).toEqual(["income", "penalty"]);

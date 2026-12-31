@@ -1,4 +1,4 @@
-import { isPrivateUrl } from "../utils.js";
+import { assertPublicUrl, isPrivateUrl } from "../lib/security.js";
 import { Buffer } from "node:buffer";
 
 export const AI_FETCH_TIMEOUT_MS = 120000;
@@ -23,6 +23,10 @@ function officialOpenAI(baseUrl) {
 function apiBase(baseUrl) {
     const base = baseUrl.replace(/\/+$/, "");
     return officialOpenAI(base) && new URL(base).pathname === "/" ? `${base}/v1` : base;
+}
+
+function usesCompletionTokens(model) {
+    return /^(o[134](-|$)|gpt-[56](\.|-|$))/i.test(String(model || "").trim());
 }
 
 function safeDetail(value, apiKey) {
@@ -88,6 +92,9 @@ async function tryListModels(url, headers, apiKey) {
     const timeoutId = setTimeout(() => controller.abort(), AI_FETCH_TIMEOUT_MS);
     try {
         const resp = await fetch(url, { headers, signal: controller.signal, redirect: "manual" });
+        if (resp.status === 0 || resp.type === "opaqueredirect") {
+            throw new AiProviderError("AI service redirects are not allowed", { code: "AI_SERVICE_ERROR", retryable: false });
+        }
         if (!resp.ok) throw await responseError(resp, apiKey, "AI models");
         const body = await resp.json();
         let raw = [];
@@ -101,7 +108,6 @@ async function tryListModels(url, headers, apiKey) {
             .map((v) => v.trim());
     }
     catch (error) {
-        clearTimeout(timeoutId);
         if (error instanceof AiProviderError) throw error;
         throw new AiProviderError(error?.name === "AbortError" ? "AI service request timed out" : "无法读取模型列表", { code: error?.name === "AbortError" ? "AI_TIMEOUT" : "AI_NETWORK_ERROR" });
     } finally {
@@ -109,7 +115,12 @@ async function tryListModels(url, headers, apiKey) {
     }
 }
 
-export async function listModels(baseUrl, apiKey) {
+export async function listModels(baseUrl, apiKey, env = null) {
+    try {
+        await assertPublicUrl(baseUrl, "AI Base URL", env);
+    } catch (error) {
+        throw new AiProviderError(error.message || "AI Base URL 不允许使用内网地址", { code: "AI_PRIVATE_URL", retryable: false });
+    }
     const headers = { "content-type": "application/json" };
     if (apiKey) headers["authorization"] = `Bearer ${apiKey}`;
     const base = apiBase(baseUrl);
@@ -128,8 +139,8 @@ export async function listModels(baseUrl, apiKey) {
 async function checkPrivacy(env, config) {
     if (!config.parentId) return;
     const row = await env.DB.prepare("SELECT privacy_json FROM parent_ai_service_settings WHERE parent_id=?").bind(config.parentId).first();
-    if (!row || (JSON.parse(row.privacy_json).version || "") !== config.privacyVersion)
-        throw new AiProviderError("家庭隐私设置已变更，请重新生成", {code:"AI_PRIVACY_CHANGED", retryable:false});
+    if (!row || (JSON.parse(row.privacy_json || "{}").version || "") !== (config.privacyVersion || ""))
+        throw new AiProviderError("家庭隐私设置已变更，请重新生成", { code: "AI_PRIVACY_CHANGED", retryable: false });
 }
 
 export async function callParentAiService(env, prompt, config, options = {}) {
@@ -142,8 +153,16 @@ export async function callParentAiService(env, prompt, config, options = {}) {
     const maxEmptyRetries = options?.maxEmptyRetries ?? 3;
     if (!baseUrl || !apiKey || !model)
         return "";
-    if (isPrivateUrl(baseUrl))
+    if (isPrivateUrl(baseUrl)) {
+        if (throwOnError) throw new AiProviderError("AI Base URL 不允许使用内网地址", { code: "AI_PRIVATE_URL", retryable: false });
         return "";
+    }
+    try {
+        await assertPublicUrl(baseUrl, "AI Base URL", env);
+    } catch (error) {
+        if (throwOnError) throw new AiProviderError(error.message, { code: "AI_PRIVATE_URL", retryable: false });
+        return "";
+    }
     const providerName = options?.provider || detectProvider(baseUrl);
     const provider = providerOrOpenAI(providerName);
     const official = officialOpenAI(baseUrl);
@@ -154,12 +173,14 @@ export async function callParentAiService(env, prompt, config, options = {}) {
         try {
             const endpoint = `${apiBase(baseUrl)}${provider.chatEndpoint}`;
             const messages = [{ role: "user", content: prompt }];
-            const terra = official && model === "gpt-6.1-terra";
+            const reasoningModel = official && usesCompletionTokens(model);
             await checkPrivacy(env, config);
             const resp = await fetch(endpoint, {
                 method: "POST",
                 headers: provider.chatHeaders(apiKey),
-                body: terra ? JSON.stringify({ model, messages, max_completion_tokens: noTruncate ? 8192 : 4096, reasoning_effort: "low" }) : provider.buildChatBody(model, messages, maxTokens),
+                body: reasoningModel
+                    ? JSON.stringify({ model, messages, max_completion_tokens: noTruncate ? 8192 : 4096, reasoning_effort: "low" })
+                    : provider.buildChatBody(model, messages, maxTokens),
                 signal: controller.signal,
                 redirect: "manual",
             });
@@ -231,8 +252,10 @@ export async function callParentImageService(env, prompt, config) {
     if (!baseUrl || !apiKey || !model || !prompt) {
         throw new AiProviderError("Image AI config is incomplete", { code: "AI_CONFIG_INCOMPLETE", retryable: false });
     }
-    if (isPrivateUrl(baseUrl)) {
-        throw new AiProviderError("Image AI base URL is not allowed", { code: "AI_PRIVATE_URL", retryable: false });
+    try {
+        await assertPublicUrl(baseUrl, "绘图 AI Base URL", env);
+    } catch (error) {
+        throw new AiProviderError(error.message || "Image AI base URL is not allowed", { code: "AI_PRIVATE_URL", retryable: false });
     }
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), AI_FETCH_TIMEOUT_MS);
@@ -282,7 +305,6 @@ export async function callParentImageService(env, prompt, config) {
         return imageUrl;
     }
     catch (error) {
-        clearTimeout(timeoutId);
         if (error instanceof AiProviderError) throw error;
         throw new AiProviderError(error?.name === "AbortError" ? "Image AI request timed out" : "Image AI request failed", {
             code: error?.name === "AbortError" ? "AI_TIMEOUT" : "AI_NETWORK_ERROR",

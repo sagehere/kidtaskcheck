@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from "react";
-import { AlertTriangle, Database, Image, KeyRound, Plus, RefreshCw, Settings, Shield, Trash2, UserRound, Users } from "lucide-react";
-import { Me, Gallery, MaintenanceStats, SystemErrorLog, SystemSettings } from "./types/api";
+import { AlertTriangle, Database, KeyRound, Plus, RefreshCw, Settings, Shield, Trash2, UserRound, Users } from "lucide-react";
+import { Me, MaintenanceStats, SystemErrorLog, SystemSettings } from "./types/api";
 import { api } from "./api/client";
 import { Field, FeedbackToast } from "./components/UI";
 import { Shell } from "./components/Shell";
@@ -8,35 +8,31 @@ import { timezoneOptions } from "./lib/appHelpers";
 
 export function AdminApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => void }) {
   const [users, setUsers] = useState<any[]>([]);
-  const [gallery, setGallery] = useState<Gallery[]>([]);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [form, setForm] = useState({ username: "", displayName: "", password: "" });
   const [profileForm, setProfileForm] = useState({ username: me.username, displayName: me.displayName, currentPassword: "", newPassword: "", confirmPassword: "" });
-  const [imageForm, setImageForm] = useState({ name: "", url: "", usage: "general" });
   const [settings, setSettings] = useState<SystemSettings>({ timezoneOffsetMinutes: 480, timezoneLabel: "UTC+08:00" });
   const [systemLogs, setSystemLogs] = useState<SystemErrorLog[]>([]);
   const [maintenanceStats, setMaintenanceStats] = useState<MaintenanceStats | null>(null);
   const [expandedLogId, setExpandedLogId] = useState("");
-  const [activeTab, setActiveTab] = useState<"overview" | "accounts" | "gallery" | "system" | "logs">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "accounts" | "system" | "logs">("overview");
 
   async function load() {
     let hasError = false;
     try {
-      const [userRows, galleryRows, settingRows, logRows, maintenanceRows] = await Promise.all([
+      const [userRows, settingRows, logRows, maintenanceRows] = await Promise.all([
         api<any[]>("/admin/users").catch(() => { hasError = true; return []; }),
-        api<Gallery[]>("/admin/gallery-images").catch(() => { hasError = true; return []; }),
         api<SystemSettings>("/admin/system-settings").catch(() => { hasError = true; return { timezoneOffsetMinutes: 480, timezoneLabel: "UTC+08:00" }; }),
         api<SystemErrorLog[]>("/admin/system-error-logs").catch(() => { hasError = true; return []; }),
         api<MaintenanceStats>("/admin/maintenance-stats").catch(() => { hasError = true; return null; })
       ]);
       setUsers(userRows as any[]);
-      setGallery(galleryRows as Gallery[]);
       setSettings(settingRows as SystemSettings);
       setSystemLogs(logRows as SystemErrorLog[]);
       setMaintenanceStats(maintenanceRows as MaintenanceStats | null);
       if (hasError) setError("部分数据加载失败，可点击重试");
-    } catch (err) {
+    } catch {
       setError("加载数据失败，可点击重试");
     }
   }
@@ -88,16 +84,8 @@ export function AdminApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
     }, "管理员账号已更新");
   }
 
-  async function createImage(event: FormEvent) {
-    event.preventDefault();
-    await run(async () => {
-      await api("/admin/gallery-images", { method: "POST", body: JSON.stringify(imageForm) });
-      setImageForm({ name: "", url: "", usage: "general" });
-    }, "图库图片已添加");
-  }
-
   async function resetPassword(user: any) {
-    const password = window.prompt(`为 ${user.display_name} 设置新密码`);
+    const password = window.prompt(`为 ${user.display_name} 设置新密码（至少 6 位）`);
     if (!password) return;
     await run(() => api(`/admin/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ password }) }), "家长密码已更新");
   }
@@ -127,6 +115,7 @@ export function AdminApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const aiTerminalRecent = maintenanceStats?.aiJobs.terminalRecent || 0;
   const aiFailedRecent = maintenanceStats?.aiJobs.failedRecent || 0;
   const aiFailureRate = aiTerminalRecent > 0 ? aiFailedRecent / aiTerminalRecent : 0;
+
   async function refreshSystemLogs() {
     await run(async () => {
       const rows = await api<SystemErrorLog[]>("/admin/system-error-logs");
@@ -141,7 +130,6 @@ export function AdminApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       navigation={[
         { value: "overview", label: "总览", icon: <Database /> },
         { value: "accounts", label: "账号", icon: <UserRound /> },
-        { value: "gallery", label: "图库", icon: <Image /> },
         { value: "system", label: "系统", icon: <Settings /> },
         { value: "logs", label: "日志", icon: <AlertTriangle /> }
       ]}
@@ -151,7 +139,7 @@ export function AdminApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       <section className="hero-band admin">
         <div>
           <p>管理员面板</p>
-          <h1>用户与系统资源</h1>
+          <h1>用户与系统维护</h1>
         </div>
         <div className="metric">
           <Users />
@@ -161,51 +149,7 @@ export function AdminApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       </section>
       <FeedbackToast message={message} error={error} onDismiss={() => { setMessage(""); setError(""); }} />
       {error && <div className="actions" style={{ justifyContent: "center", marginBottom: "0.5rem" }}><button className="secondary" onClick={() => void load()}>重试</button></div>}
-      <section className={"panel setting-group " + (activeTab === "accounts" ? "" : "is-hidden")}>
-        <div className="panel-title">
-          <Shield />
-          <h2>管理员账号设置</h2>
-        </div>
-        <form className="stack compact" onSubmit={updateProfile}>
-          <Field label="管理员账号">
-            <input value={profileForm.username} onChange={(e) => setProfileForm({ ...profileForm, username: e.target.value })} autoComplete="username" required />
-          </Field>
-          <Field label="显示名">
-            <input value={profileForm.displayName} onChange={(e) => setProfileForm({ ...profileForm, displayName: e.target.value })} required />
-          </Field>
-          <Field label="当前密码">
-            <input value={profileForm.currentPassword} onChange={(e) => setProfileForm({ ...profileForm, currentPassword: e.target.value })} type="password" autoComplete="current-password" required />
-          </Field>
-          <Field label="新密码">
-            <input value={profileForm.newPassword} onChange={(e) => setProfileForm({ ...profileForm, newPassword: e.target.value })} type="password" autoComplete="new-password" />
-          </Field>
-          <Field label="确认新密码">
-            <input value={profileForm.confirmPassword} onChange={(e) => setProfileForm({ ...profileForm, confirmPassword: e.target.value })} type="password" autoComplete="new-password" />
-          </Field>
-          <button className="primary">
-            <KeyRound size={18} />
-            保存管理员账号
-          </button>
-        </form>
-      </section>
-      <section className={"panel setting-group " + (activeTab === "system" ? "" : "is-hidden")}>
-        <div className="panel-title">
-          <Settings />
-          <h2>系统设置</h2>
-        </div>
-        <form className="stack compact" onSubmit={(event) => { event.preventDefault(); void updateSettings(settings.timezoneOffsetMinutes); }}>
-          <Field label="重置时区">
-            <select value={settings.timezoneOffsetMinutes} onChange={(e) => setSettings({ ...settings, timezoneOffsetMinutes: Number(e.target.value) })}>
-              {timezoneOptions().map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
-          </Field>
-          <div className="field">
-            <span>当前设置</span>
-            <div className="readonly-value">{settings.timezoneLabel}</div>
-          </div>
-          <button className="primary"><Settings size={18} />保存系统设置</button>
-        </form>
-      </section>
+
       <section className={"panel setting-group " + (activeTab === "overview" ? "" : "is-hidden")}>
         <div className="panel-title">
           <Database />
@@ -253,6 +197,96 @@ export function AdminApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           {!maintenanceStats && <div className="empty">维护统计加载中...</div>}
         </div>
       </section>
+
+      <div className={"grid two " + (activeTab === "accounts" ? "" : "is-hidden")}>
+        <section className="panel setting-group">
+          <div className="panel-title">
+            <Shield />
+            <h2>管理员账号设置</h2>
+          </div>
+          <form className="stack compact" onSubmit={updateProfile}>
+            <Field label="管理员账号">
+              <input value={profileForm.username} onChange={(e) => setProfileForm({ ...profileForm, username: e.target.value })} autoComplete="username" required />
+            </Field>
+            <Field label="显示名">
+              <input value={profileForm.displayName} onChange={(e) => setProfileForm({ ...profileForm, displayName: e.target.value })} required />
+            </Field>
+            <Field label="当前密码">
+              <input value={profileForm.currentPassword} onChange={(e) => setProfileForm({ ...profileForm, currentPassword: e.target.value })} type="password" autoComplete="current-password" required />
+            </Field>
+            <Field label="新密码（至少 6 位，留空不改）">
+              <input value={profileForm.newPassword} onChange={(e) => setProfileForm({ ...profileForm, newPassword: e.target.value })} type="password" minLength={6} autoComplete="new-password" />
+            </Field>
+            <Field label="确认新密码">
+              <input value={profileForm.confirmPassword} onChange={(e) => setProfileForm({ ...profileForm, confirmPassword: e.target.value })} type="password" minLength={6} autoComplete="new-password" />
+            </Field>
+            <button className="primary">
+              <KeyRound size={18} />
+              保存管理员账号
+            </button>
+          </form>
+        </section>
+
+        <section className="panel">
+          <div className="panel-title">
+            <UserRound />
+            <h2>家长用户</h2>
+          </div>
+          <form className="stack compact" onSubmit={createUser}>
+            <Field label="账号">
+              <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required />
+            </Field>
+            <Field label="显示名">
+              <input value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} required />
+            </Field>
+            <Field label="初始密码（至少 6 位）">
+              <input type="password" minLength={6} autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required />
+            </Field>
+            <button className="primary">
+              <Plus size={18} />
+              创建家长
+            </button>
+          </form>
+          <div className="list">
+            {users.map((user) => (
+              <article className="row" key={user.id}>
+                <div>
+                  <strong>{user.display_name}</strong>
+                  <span>{user.username}</span>
+                </div>
+                <div className="actions">
+                  <button className="icon" title="重置密码" onClick={() => resetPassword(user)}>
+                    <KeyRound size={18} />
+                  </button>
+                  <button className="icon danger" title="归档删除" onClick={() => deleteUser(user.id)}>
+                    <Trash2 size={18} />
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      <section className={"panel setting-group " + (activeTab === "system" ? "" : "is-hidden")}>
+        <div className="panel-title">
+          <Settings />
+          <h2>系统设置</h2>
+        </div>
+        <form className="stack compact" onSubmit={(event) => { event.preventDefault(); void updateSettings(settings.timezoneOffsetMinutes); }}>
+          <Field label="重置时区">
+            <select value={settings.timezoneOffsetMinutes} onChange={(e) => setSettings({ ...settings, timezoneOffsetMinutes: Number(e.target.value) })}>
+              {timezoneOptions().map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+          </Field>
+          <div className="field">
+            <span>当前设置</span>
+            <div className="readonly-value">{settings.timezoneLabel}</div>
+          </div>
+          <button className="primary"><Settings size={18} />保存系统设置</button>
+        </form>
+      </section>
+
       <section className={"panel setting-group " + (activeTab === "logs" ? "" : "is-hidden")}>
         <div className="panel-title">
           <AlertTriangle />
@@ -283,76 +317,6 @@ export function AdminApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           ))}
         </div>
       </section>
-      <div className="grid two">
-        <section className={"panel " + (activeTab === "accounts" ? "" : "is-hidden")}>
-          <div className="panel-title">
-            <UserRound />
-            <h2>家长用户</h2>
-          </div>
-          <form className="stack compact" onSubmit={createUser}>
-            <Field label="账号">
-              <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required />
-            </Field>
-            <Field label="显示名">
-              <input value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} required />
-            </Field>
-            <Field label="初始密码">
-              <input type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required />
-            </Field>
-            <button className="primary">
-              <Plus size={18} />
-              创建家长
-            </button>
-          </form>
-          <div className="list">
-            {users.map((user) => (
-              <article className="row" key={user.id}>
-                <div>
-                  <strong>{user.display_name}</strong>
-                  <span>{user.username}</span>
-                </div>
-                <div className="actions">
-                  <button className="icon" title="重置密码" onClick={() => resetPassword(user)}>
-                    <KeyRound size={18} />
-                  </button>
-                  <button className="icon danger" title="归档删除" onClick={() => deleteUser(user.id)}>
-                    <Trash2 size={18} />
-                  </button>
-                </div>
-              </article>
-            ))}
-          </div>
-        </section>
-        <section className={"panel " + (activeTab === "gallery" ? "" : "is-hidden")}>
-          <div className="panel-title">
-            <Image />
-            <h2>内置图库</h2>
-          </div>
-          <form className="stack compact" onSubmit={createImage}>
-            <Field label="名称">
-              <input value={imageForm.name} onChange={(e) => setImageForm({ ...imageForm, name: e.target.value })} required />
-            </Field>
-            <Field label="图片 URL">
-              <input value={imageForm.url} onChange={(e) => setImageForm({ ...imageForm, url: e.target.value })} required />
-            </Field>
-            <Field label="用途">
-              <input value={imageForm.usage} onChange={(e) => setImageForm({ ...imageForm, usage: e.target.value })} />
-            </Field>
-            <button className="primary">
-              <Plus size={18} />
-              添加图片
-            </button>
-          </form>
-          <div className="gallery">
-            {gallery.map((item) => (
-              <figure key={item.id}>
-                <img src={item.url} alt={item.name} />
-                <figcaption>{item.name}</figcaption>
-              </figure>
-            ))}
-          </div>
-        </section>
-      </div>
     </Shell>
   );
 }

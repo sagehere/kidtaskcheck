@@ -14,8 +14,34 @@ env:
   IMAGE_NAME: ghcr.io/sagehere/kidtaskcheck
 
 jobs:
+  test:
+    name: Verify before image publish
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify domain sync & server syntax
+        run: npm run check:domain && npm run check:server
+
+      - name: Typecheck and build frontend
+        run: npm run build
+
+      - name: Run tests (UTC & Asia/Shanghai)
+        run: TZ=UTC npm test && TZ=Asia/Shanghai npm test
+
   build:
     name: Build and publish multi-arch image
+    needs: test
     runs-on: ubuntu-latest
 
     steps:

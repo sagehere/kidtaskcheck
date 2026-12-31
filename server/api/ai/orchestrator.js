@@ -1,11 +1,9 @@
 import { periodKey, reportWindowRange } from "../../../src/lib/domain.js";
-import { rotations,onDuty } from "../rotation.js";
-import { activeAiChild, nowIso, balance, timezoneOffsetMinutes, ensureRequiredTaskSchema, ensureChildScheduleSchema, ensureTaskSetSchema, listTaskSets, schedulePlanHtmlToText, withLedgerSources } from "../utils.js";
+import { activeAiChild, nowIso, balance, timezoneOffsetMinutes, ensureRequiredTaskSchema, withLedgerSources } from "../utils.js";
 import { getParentAiServiceConfig, aiConfigHash, aiReportConfigHash, ensureAiReportCommentaries } from "./cache.js";
 import { buildDailyGreetingPrompt, buildReportAiPrompt, previousDayReportSummary } from "./prompt.js";
 import { callParentAiService, callParentAiServiceForReport, callParentImageService } from "./providers.js";
 
-// Keep aliases local to one generated document. Distinct tasks can have identical titles.
 function privateTitles() {
     const labels = new Map();
     return (kind, key) => {
@@ -23,8 +21,8 @@ function hideReportText(report) {
         row.review_note = "";
     }
     for (const row of report.rewards) row.title = label("奖励", row.reward_id);
-    report.achievements.forEach((row,i) => { row.title = label("成就", i); });
-    report.categoryCounts = report.categoryCounts?.map(([name,n]) => [label("分类", name), n]);
+    report.achievements.forEach((row, i) => { row.title = label("成就", i); });
+    report.categoryCounts = report.categoryCounts?.map(([name, n]) => [label("分类", name), n]);
     report.aiCommentary = "";
 }
 
@@ -205,11 +203,11 @@ export function buildCartoonReportPrompt(child, reportData, config, periodType) 
 }
 
 export async function generateParentAiGreeting(env, child, offset, forceRefresh = false, options = {}) {
-    if (!await activeAiChild(env,child.parent_id,child.id)) throw new NonRetryableError("child_inactive");
+    if (!await activeAiChild(env, child.parent_id, child.id)) throw new NonRetryableError("child_inactive");
     if (!child.ai_enabled)
         throw new NonRetryableError("ai_disabled");
     const config = await getParentAiServiceConfig(env, child.parent_id);
-    if (config.nickname) child = { ...child, display_name:config.nickname };
+    if (config.nickname) child = { ...child, display_name: config.nickname };
     if (!config.baseUrl || !config.apiKey || !config.model || !config.prompt)
         throw new NonRetryableError("ai_config_incomplete");
     const hash = aiConfigHash(config);
@@ -222,7 +220,7 @@ export async function generateParentAiGreeting(env, child, offset, forceRefresh 
         return cached.greeting;
     const report = await previousDayReportSummary(env, child.id, offset, options.input || now);
     const [assignedTasks, assignedRewards, feedbackTemplates] = await Promise.all([
-        env.DB.prepare(`SELECT t.id, t.title, tc.name category_name, t.period, t.limit_count, t.points, t.enabled_weekdays, t.is_active, t.description
+        env.DB.prepare(`SELECT t.title, tc.name category_name, t.period, t.limit_count, t.points, t.enabled_weekdays, t.is_active, t.description
 FROM tasks t JOIN task_assignees ta ON ta.task_id=t.id
 LEFT JOIN task_categories tc ON tc.id=t.category_id
 WHERE ta.child_id=? AND t.parent_id=? AND t.deleted_at IS NULL
@@ -233,9 +231,7 @@ WHERE ra.child_id=? AND r.parent_id=? AND r.deleted_at IS NULL
 ORDER BY r.cost_points, r.created_at DESC`).bind(child.id, child.parent_id).all(),
         env.DB.prepare("SELECT kind, title, points, is_active, description FROM feedback_templates WHERE parent_id=? AND deleted_at IS NULL ORDER BY kind, created_at DESC").bind(child.parent_id).all(),
     ]);
-    const rules=await rotations(env,child.parent_id);
-    const assignments = { tasks: assignedTasks.results.filter(t=>onDuty(rules,t,child.id,periodKey(t.period,options.input||now,offset)))
-        .map(({id,...task})=>task), rewards: assignedRewards.results, feedbackTemplates: feedbackTemplates.results };
+    const assignments = { tasks: assignedTasks.results, rewards: assignedRewards.results, feedbackTemplates: feedbackTemplates.results };
     if (config.hideFreeText) hideReportText(report);
     const aiPrompt = buildDailyGreetingPrompt(child, report, config, assignments);
     if (!aiPrompt)
@@ -246,7 +242,7 @@ ORDER BY r.cost_points, r.created_at DESC`).bind(child.id, child.parent_id).all(
             .bind(child.id, dayKey, hash, greeting, now)
             .run();
         await (options.commitCache ? options.commitCache(write) : env.DB.transaction(async () => {
-            if (!await activeAiChild(env,child.parent_id,child.id)) throw new NonRetryableError("child_inactive");
+            if (!await activeAiChild(env, child.parent_id, child.id)) throw new NonRetryableError("child_inactive");
             return write();
         }));
     }
@@ -254,10 +250,10 @@ ORDER BY r.cost_points, r.created_at DESC`).bind(child.id, child.parent_id).all(
 }
 
 export async function generateReportCommentary(env, child, periodType, periodKey, offset, forceRefresh = false, options = {}) {
-    if (!await activeAiChild(env,child.parent_id,child.id)) throw new NonRetryableError("child_inactive");
+    if (!await activeAiChild(env, child.parent_id, child.id)) throw new NonRetryableError("child_inactive");
     if (!child?.ai_enabled) throw new NonRetryableError("ai_disabled");
     const config = await getParentAiServiceConfig(env, child.parent_id);
-    if (config.nickname) child = { ...child, display_name:config.nickname };
+    if (config.nickname) child = { ...child, display_name: config.nickname };
     if (!config.baseUrl || !config.apiKey || !config.model) throw new NonRetryableError("ai_config_incomplete");
     const hash = aiReportConfigHash(config, periodType);
     const now = nowIso();
@@ -281,7 +277,7 @@ export async function generateReportCommentary(env, child, periodType, periodKey
             .bind(child.id, child.parent_id, periodKey, periodType, hash, commentary, now)
             .run();
         await (options.commitCache ? options.commitCache(write) : env.DB.transaction(async () => {
-            if (!await activeAiChild(env,child.parent_id,child.id)) throw new NonRetryableError("child_inactive");
+            if (!await activeAiChild(env, child.parent_id, child.id)) throw new NonRetryableError("child_inactive");
             return write();
         }));
     }
@@ -291,7 +287,7 @@ export async function generateReportCommentary(env, child, periodType, periodKey
 export async function generateCartoonReportImage(env, child, periodType, range, options = {}) {
     if (!child?.ai_enabled) throw new NonRetryableError("ai_disabled");
     const config = await getParentAiServiceConfig(env, child.parent_id);
-    if (config.nickname) child = { ...child, display_name:config.nickname };
+    if (config.nickname) child = { ...child, display_name: config.nickname };
     if (!config.imageBaseUrl || !config.imageApiKey || !config.imageModel || !config.imagePrompt) {
         throw new NonRetryableError("ai_image_config_incomplete");
     }
@@ -302,7 +298,7 @@ export async function generateCartoonReportImage(env, child, periodType, range, 
     else try {
         const textConfig = await getParentAiServiceConfig(env, child.parent_id);
         if (textConfig.baseUrl && textConfig.apiKey && textConfig.model) {
-            aiCommentary = await generateReportCommentary(env, child, periodType, range.label, offset, false, { range, commitCache:options.commitCache });
+            aiCommentary = await generateReportCommentary(env, child, periodType, range.label, offset, false, { range, commitCache: options.commitCache });
         }
     } catch {
         aiCommentary = "";
@@ -315,155 +311,6 @@ export async function generateCartoonReportImage(env, child, periodType, range, 
         imageUrl,
         format: config.imageFormat || "jpeg",
         filename: `${child.display_name}-${periodType === "monthly" ? "monthly" : "weekly"}-cartoon-report.${config.imageFormat || "jpeg"}`,
-        promptPreview: prompt.slice(0, 240)
-    };
-}
-
-export async function generateScheduleImage(env, child) {
-    const config = await getParentAiServiceConfig(env, child.parent_id);
-    if (config.nickname) child = { ...child, display_name:config.nickname };
-    if (!config.imageBaseUrl || !config.imageApiKey || !config.imageModel || !config.scheduleImagePrompt) {
-        throw new NonRetryableError("ai_schedule_image_config_incomplete");
-    }
-    await Promise.all([ensureRequiredTaskSchema(env), ensureChildScheduleSchema(env)]);
-    const slots = (await env.DB.prepare("SELECT * FROM child_schedule_slots WHERE child_id=? ORDER BY sort_order, created_at")
-        .bind(child.id).all()).results;
-    const items = slots.length
-        ? (await env.DB.prepare(`SELECT csi.*, t.title, t.points, t.period, t.limit_count, t.is_required, t.required_count, tc.name category_name
-FROM child_schedule_items csi
-JOIN tasks t ON t.id=csi.task_id
-LEFT JOIN task_categories tc ON tc.id=t.category_id
-WHERE csi.child_id=? ORDER BY csi.sort_order, csi.created_at`).bind(child.id).all()).results
-        : [];
-    const fmtTime = (m) => {
-        const h = Math.floor(m / 60);
-        const min = m % 60;
-        return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
-    };
-    const alias = privateTitles();
-    if (config.hideFreeText) {
-        for (const slot of slots) {
-            slot.title = alias("时段", slot.id);
-            slot.plan_html = "";
-        }
-        for (const item of items) {
-            item.title = alias("任务", item.task_id);
-            item.category_name = alias("分类", item.category_name);
-        }
-    }
-    const roster=await rotations(env,child.parent_id),zone=await timezoneOffsetMinutes(env);
-    const visible=t=>onDuty(roster,{id:t.task_id||t.id,period:t.period},child.id,periodKey(t.period,undefined,zone));
-    const scheduleRows = slots.map((slot) => {
-        const slotItems = items.filter((item) => item.slot_id === slot.id && visible(item));
-        const taskDesc = compactList(slotItems, 6, (item) => `${item.title}(${item.category_name || "未分类"},${item.points}分,${item.period === "daily" ? "每日" : item.period === "weekly" ? "每周" : "每月"}最多${item.limit_count || 1}次${item.is_required ? `,必做${item.required_count || 1}次` : ""})`, "空闲");
-        const planText = schedulePlanHtmlToText(slot.plan_html || "");
-        return `${fmtTime(slot.start_minutes)}-${fmtTime(slot.end_minutes)} ${slot.title || "未命名时段"}: 计划=${planText || "暂无"}; 可完成任务=${taskDesc}`;
-    });
-    const unscheduled = (await env.DB.prepare(`SELECT t.id, t.title, t.points, t.period, tc.name category_name
-FROM tasks t
-JOIN task_assignees ta ON ta.task_id=t.id
-LEFT JOIN task_categories tc ON tc.id=t.category_id
-WHERE ta.child_id=? AND t.parent_id=? AND t.deleted_at IS NULL AND t.is_active=1
-ORDER BY tc.name, t.created_at DESC`).bind(child.id, child.parent_id).all()).results;
-    const scheduledTaskIds = new Set(items.map((item) => item.task_id));
-    const unscheduledTasks = unscheduled.filter((t) => visible(t)&&!scheduledTaskIds.has(t.id));
-    if (config.hideFreeText) for (const item of unscheduledTasks) {
-        item.title = alias("任务", item.id);
-        item.category_name = alias("分类", item.category_name);
-    }
-    const unscheduledLines = compactList(unscheduledTasks, 8, (t) => `${t.title}(${t.category_name || "未分类"},${t.points}分)`, "");
-    const prompt = truncatePrompt(config.scheduleImagePrompt, [
-        `孩子：${child.display_name}`,
-        `当前日程模板：`,
-        ...scheduleRows,
-        unscheduledLines ? `未安排任务：${unscheduledLines}` : "",
-        "按时间顺序绘制清晰日程表，突出必做任务和空闲时段；可显示昵称，不显示账号等敏感信息。"
-    ].join("\n"));
-    if (!prompt) throw new NonRetryableError("ai_schedule_image_prompt_empty");
-    const imageUrl = await callParentImageService(env, prompt, config);
-    return {
-        imageUrl,
-        format: config.imageFormat || "jpeg",
-        filename: `${child.display_name}-schedule-image.${config.imageFormat || "jpeg"}`,
-        promptPreview: prompt.slice(0, 240)
-    };
-}
-
-export async function generatePrintChecklistImage(env, child) {
-    const config = await getParentAiServiceConfig(env, child.parent_id);
-    if (config.nickname) child = { ...child, display_name:config.nickname };
-    if (!config.imageBaseUrl || !config.imageApiKey || !config.imageModel || !config.checklistImagePrompt) {
-        throw new NonRetryableError("ai_checklist_image_config_incomplete");
-    }
-    await Promise.all([ensureRequiredTaskSchema(env), ensureTaskSetSchema(env)]);
-    const [tasks, rewards, feedbackTemplates, taskSets] = await Promise.all([
-        env.DB.prepare(`SELECT t.id, t.title, tc.name category_name, t.period, t.limit_count, t.points, t.enabled_weekdays, t.is_active, t.description, t.is_required, t.required_count
-FROM tasks t JOIN task_assignees ta ON ta.task_id=t.id
-LEFT JOIN task_categories tc ON tc.id=t.category_id
-WHERE ta.child_id=? AND t.parent_id=? AND t.deleted_at IS NULL AND t.is_active=1
-ORDER BY t.is_required DESC, tc.name, t.created_at DESC`).bind(child.id, child.parent_id).all(),
-        env.DB.prepare(`SELECT r.id, r.title, r.cost_points, r.limit_period, r.limit_count, r.redeem_weekdays, r.is_active, r.description,
-  (SELECT GROUP_CONCAT(t.title || '×' || rp.required_count, '、') FROM reward_prerequisites rp JOIN tasks t ON t.id=rp.task_id WHERE rp.reward_id=r.id) prerequisites,
-  (SELECT a.title FROM achievements a WHERE a.unlock_reward_id=r.id AND a.is_active=1 AND a.deleted_at IS NULL LIMIT 1) required_achievement
-FROM rewards r JOIN reward_assignees ra ON ra.reward_id=r.id
-WHERE ra.child_id=? AND r.parent_id=? AND r.deleted_at IS NULL AND r.is_active=1
-ORDER BY r.cost_points, r.created_at DESC`).bind(child.id, child.parent_id).all(),
-        env.DB.prepare(`SELECT kind, title, points, is_active, description, is_remediable, remedy_condition, remedy_points, remedy_deadline_hours
-FROM feedback_templates WHERE parent_id=? AND deleted_at IS NULL AND is_active=1 ORDER BY kind, created_at DESC`).bind(child.parent_id).all(),
-        listTaskSets(env, child.parent_id),
-    ]);
-    const periodLabel = (value) => value === "daily" ? "每日" : value === "weekly" ? "每周" : value === "monthly" ? "每月" : value === "once" ? "一次性" : "不限周期";
-    const roster=await rotations(env,child.parent_id),zone=await timezoneOffsetMinutes(env);
-    tasks.results=tasks.results.filter(t=>onDuty(roster,t,child.id,periodKey(t.period,undefined,zone)));
-    const applicableTaskSets = taskSets.filter((set) => set.is_active && set.eligibleChildIds.includes(child.id));
-    if (config.hideFreeText) {
-        const alias = privateTitles();
-        for (const task of tasks.results) {
-            task.title = alias("任务", task.id);
-            task.category_name = alias("分类", task.category_name);
-        }
-        for (const set of applicableTaskSets) {
-            set.title = alias("任务集", set.id);
-            set.icon = set.description = "";
-            for (const member of set.members) member.title = alias("任务", member.task_id);
-        }
-        const prerequisites = (await env.DB.prepare(`SELECT rp.* FROM reward_prerequisites rp
-            JOIN rewards r ON r.id=rp.reward_id JOIN tasks t ON t.id=rp.task_id
-            WHERE r.parent_id=? AND t.parent_id=?`).bind(child.parent_id,child.parent_id).all()).results;
-        for (const reward of rewards.results) {
-            reward.title = alias("奖励", reward.id);
-            reward.prerequisites = prerequisites.filter(p => p.reward_id === reward.id)
-                .map(p => alias("任务",p.task_id) + "×" + p.required_count).join("、");
-            if (reward.required_achievement) reward.required_achievement = alias("成就", reward.id);
-        }
-        feedbackTemplates.results.forEach((item,i) => {
-            item.title = alias("条款", i);
-            item.remedy_condition = "";
-        });
-    }
-    const groupedTaskIds = new Set(applicableTaskSets.flatMap((set) => set.taskIds));
-    const taskSummary = compactList(tasks.results.filter((row) => !groupedTaskIds.has(row.id)), 12, (row) => `${row.category_name || "未分类"}-${row.title}(${periodLabel(row.period)}最多${row.limit_count || 1}次,${row.points}分${row.is_required ? `,必做${row.required_count || 1}次` : ""})`, "暂无独立任务");
-    const taskSetSummary = compactList(applicableTaskSets, 8, (set) => `${set.icon || "📦"}${set.title}(${set.members.map((member) => `${member.title}:${periodLabel(member.period)}${member.grading_mode === "completion" ? "完成档位" : `${member.points}分`}`).join("、")}; ${set.settlementMode === "window" ? "周期结束且审核完毕后结算，成员单次合计" : "每轮"}${set.minPoints}-${set.maxPoints}分${set.description ? `；${set.description}` : ""})`, "暂无任务集");
-    const rewardSummary = compactList(rewards.results, 12, (row) => `${row.title}(${row.cost_points}分,${periodLabel(row.limit_period)}${row.limit_count ? `最多${row.limit_count}次` : ""}${row.prerequisites ? `,前置${row.prerequisites}` : ""}${row.required_achievement ? `,需成就${row.required_achievement}` : ""})`, "暂无奖励");
-    const feedbackSummary = compactList(feedbackTemplates.results, 12, (row) => {
-        const type = row.kind === "praise" ? "表扬" : "批评";
-        const remedy = row.kind === "criticism" && row.is_remediable ? `，可补救：${row.remedy_condition || "按要求补救"}，挽回${row.remedy_points || 0}分，${row.remedy_deadline_hours || 24}小时` : "";
-        return `${type}-${row.title}(${type === "表扬" ? "+" : "-"}${Math.abs(Number(row.points || 0))}分${remedy})`;
-    }, "暂无表扬批评条款");
-    const prompt = truncatePrompt(config.checklistImagePrompt, [
-        `孩子：${child.display_name}`,
-        `任务集：${taskSetSummary}`,
-        `任务清单：${taskSummary}`,
-        `奖励清单：${rewardSummary}`,
-        `表扬批评条款：${feedbackSummary}`,
-        "按“任务目标、可兑换奖励、行为约定”三块绘制清单插画；突出必做任务与奖励条件，可显示昵称，不显示账号等敏感信息。"
-    ].join("\n"));
-    if (!prompt) throw new NonRetryableError("ai_checklist_image_prompt_empty");
-    const imageUrl = await callParentImageService(env, prompt, config);
-    return {
-        imageUrl,
-        format: config.imageFormat || "jpeg",
-        filename: `${child.display_name}-print-checklist.${config.imageFormat || "jpeg"}`,
         promptPreview: prompt.slice(0, 240)
     };
 }

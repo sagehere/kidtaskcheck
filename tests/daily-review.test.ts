@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { handleApiRequest } from "../server/api/router.mjs";
-import { acknowledgeChildDailyReview, childDailyReview, ensureAdmin, hashPassword, id, settleRequiredTaskPenalties } from "../server/api/utils.js";
+import { acknowledgeChildDailyReview, childDailyReview, ensureAdmin, hashPassword, hashSessionToken, id, settleRequiredTaskPenalties } from "../server/api/utils.js";
 import { resetTestEnv } from "./helpers/setup";
 
 function request(method: string, path: string, body?: unknown, token?: string) {
@@ -21,18 +21,17 @@ describe("Child daily review", () => {
     await ensureAdmin(env);
     parentId = id();
     childId = id();
-    const password = await hashPassword("pw");
+    const password = await hashPassword("pw1234");
     env.DB.prepare("INSERT INTO users (id, username, password_hash, role, display_name) VALUES (?, 'parent-review', ?, 'parent', 'Parent')").bind(parentId, password).run();
     env.DB.prepare("INSERT INTO children (id, parent_id, username, password_hash, display_name, status) VALUES (?, ?, 'child-review', ?, 'Child', 'active')").bind(childId, parentId, password).run();
   });
 
-  it("keeps polling stable, resets on re-entry, summarizes yesterday, and acknowledges all yesterday notifications", async () => {
+  it("summarizes yesterday, allows immediate acknowledgement, and marks yesterday notifications read", async () => {
     const first = await childDailyReview(env, childId, 480);
     expect(first).not.toBeNull();
     expect(first!.items).toHaveLength(0);
     const noonYesterday = new Date(`${first!.reviewDate}T12:00:00.000Z`).toISOString();
-    const ledgerId = id();
-    env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, note, created_at) VALUES (?, ?, ?, 5, 'praise', 'template', '认真完成阅读', ?)").bind(ledgerId, childId, parentId, noonYesterday).run();
+    env.DB.prepare("INSERT INTO point_ledger (id, child_id, parent_id, amount, source_type, source_id, note, created_at) VALUES (?, ?, ?, 5, 'praise', 'template', '认真完成阅读', ?)").bind(id(), childId, parentId, noonYesterday).run();
     env.DB.prepare("INSERT INTO notifications (id, recipient_type, recipient_id, actor_type, actor_id, title, body, event_type, created_at) VALUES (?, 'child', ?, 'user', ?, '任务已通过', '', 'task_approved', ?)").bind(id(), childId, parentId, noonYesterday).run();
     env.DB.prepare("INSERT INTO notifications (id, recipient_type, recipient_id, actor_type, actor_id, title, body, event_type, created_at) VALUES (?, 'child', ?, 'user', ?, '奖励已核销', '', 'reward_redeemed', ?)").bind(id(), childId, parentId, noonYesterday).run();
     env.DB.prepare("INSERT INTO notifications (id, recipient_type, recipient_id, actor_type, actor_id, title, body, event_type, created_at) VALUES (?, 'child', ?, 'user', ?, '今天的消息', '', 'praise', ?)").bind(id(), childId, parentId, new Date().toISOString()).run();
@@ -43,31 +42,20 @@ describe("Child daily review", () => {
     expect(again!.praiseItems).toHaveLength(1);
     expect(again!.notificationCount).toBe(2);
 
-    const reenteredAt = new Date(Date.parse(first!.presentedAt) + 10000).toISOString();
-    const reentered = await childDailyReview(env, childId, 480, reenteredAt, true);
-    expect(reentered!.presentedAt).toBe(reenteredAt);
-
-    const early = await acknowledgeChildDailyReview(env, childId, 480, first!.reviewDate, new Date(Date.parse(reentered!.presentedAt) + 29999).toISOString());
-    expect(early.status).toBe("countdown");
-    const signed = await acknowledgeChildDailyReview(env, childId, 480, first!.reviewDate, new Date(Date.parse(reentered!.presentedAt) + 30000).toISOString());
+    const signed = await acknowledgeChildDailyReview(env, childId, 480, first!.reviewDate);
     expect(signed.status).toBe("acknowledged");
     expect((await acknowledgeChildDailyReview(env, childId, 480, first!.reviewDate)).status).toBe("acknowledged");
     expect(Number(env.DB.prepare("SELECT COUNT(*) count FROM notifications WHERE recipient_id=? AND read_at IS NULL").bind(childId).first().count)).toBe(1);
-    expect((await childDailyReview(env, childId, 480))).toBeNull();
+    expect(await childDailyReview(env, childId, 480)).toBeNull();
   });
 
   it("does not regenerate a signed review when the child enters the dashboard again", async () => {
     const token = id();
-    env.DB.prepare("INSERT INTO sessions (token, actor_type, actor_id, expires_at) VALUES (?, 'child', ?, ?)").bind(token, childId, new Date(Date.now() + 86400000).toISOString()).run();
+    env.DB.prepare("INSERT INTO sessions (token, actor_type, actor_id, expires_at) VALUES (?, 'child', ?, ?)").bind(hashSessionToken(token), childId, new Date(Date.now() + 86400000).toISOString()).run();
     const review = await childDailyReview(env, childId, 480);
-    const stalePresentedAt = new Date(Date.parse(review!.presentedAt) - 60000).toISOString();
-    env.DB.prepare("UPDATE child_daily_reviews SET presented_at=? WHERE child_id=? AND review_date=?").bind(stalePresentedAt, childId, review!.reviewDate).run();
-    const entryResponse = await handleApiRequest(request("GET", "/dashboard/child?dailyReviewEntry=1", undefined, token), env, { waitUntil: () => {} });
-    expect(entryResponse.status).toBe(200);
-    const enteredReview = (await entryResponse.json()).data.dailyReview;
-    expect(enteredReview.presentedAt).not.toBe(stalePresentedAt);
+    expect(review).not.toBeNull();
 
-    await acknowledgeChildDailyReview(env, childId, 480, review!.reviewDate, new Date(Date.parse(enteredReview.presentedAt) + 30000).toISOString());
+    await acknowledgeChildDailyReview(env, childId, 480, review!.reviewDate);
     const before = env.DB.prepare("SELECT presented_at, acknowledged_at FROM child_daily_reviews WHERE child_id=? AND review_date=?").bind(childId, review!.reviewDate).first();
 
     for (let index = 0; index < 2; index += 1) {
@@ -95,20 +83,14 @@ describe("Child daily review", () => {
     expect(items.some((item: any) => item.source_type === "reward" && Number(item.amount) < 0)).toBe(true);
   });
 
-  it("blocks child writes until the review has been signed", async () => {
+  it("does not block child task submissions with HTTP 423 even when daily review is pending", async () => {
     const taskId = id();
     env.DB.prepare("INSERT INTO task_categories (id, owner_id, name, icon_type, icon_value) VALUES ('daily-review-category', ?, 'Category', 'emoji', '⭐')").bind(parentId).run();
     env.DB.prepare("INSERT INTO tasks (id, parent_id, category_id, title, points, period, limit_count, point_type, enabled_weekdays) VALUES (?, ?, 'daily-review-category', 'Task', 1, 'daily', 1, 'earn', '[0,1,2,3,4,5,6]')").bind(taskId, parentId).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(taskId, childId).run();
     const token = id();
-    env.DB.prepare("INSERT INTO sessions (token, actor_type, actor_id, expires_at) VALUES (?, 'child', ?, ?)").bind(token, childId, new Date(Date.now() + 86400000).toISOString()).run();
+    env.DB.prepare("INSERT INTO sessions (token, actor_type, actor_id, expires_at) VALUES (?, 'child', ?, ?)").bind(hashSessionToken(token), childId, new Date(Date.now() + 86400000).toISOString()).run();
 
-    const blocked = await handleApiRequest(request("POST", "/task-submissions", { taskId }, token), env, { waitUntil: () => {} });
-    expect(blocked.status).toBe(423);
-
-    const review = await childDailyReview(env, childId, 480);
-    const signed = await acknowledgeChildDailyReview(env, childId, 480, review!.reviewDate, new Date(Date.parse(review!.presentedAt) + 30001).toISOString());
-    expect(signed.status).toBe("acknowledged");
     const allowed = await handleApiRequest(request("POST", "/task-submissions", { taskId }, token), env, { waitUntil: () => {} });
     expect(allowed.status).toBe(200);
   });
@@ -134,34 +116,12 @@ describe("Child daily review", () => {
     expect(review!.notificationCount).toBe(1);
   });
 
-  it("uses each child's current review setting for gating and countdown", async () => {
+  it("lets parents toggle daily review enabled setting", async () => {
     const token = id();
-    env.DB.prepare("INSERT INTO sessions (token, actor_type, actor_id, expires_at) VALUES (?, 'child', ?, ?)").bind(token, childId, new Date(Date.now() + 86400000).toISOString()).run();
-    const initial = await childDailyReview(env, childId, 480);
-    env.DB.prepare("UPDATE children SET daily_review_enabled=0, daily_review_seconds=30 WHERE id=?").bind(childId).run();
-    expect(await childDailyReview(env, childId, 480)).toBeNull();
-    const taskId = id();
-    env.DB.prepare("INSERT INTO task_categories (id, owner_id, name, icon_type, icon_value) VALUES ('review-setting-category', ?, 'Category', 'emoji', '⭐')").bind(parentId).run();
-    env.DB.prepare("INSERT INTO tasks (id, parent_id, category_id, title, points, period, limit_count, point_type, enabled_weekdays) VALUES (?, ?, 'review-setting-category', 'Task', 1, 'daily', 1, 'earn', '[0,1,2,3,4,5,6]')").bind(taskId, parentId).run();
-    env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(taskId, childId).run();
-    const allowed = await handleApiRequest(request("POST", "/task-submissions", { taskId }, token), env, { waitUntil: () => {} });
-    expect(allowed.status).toBe(200);
-
-    env.DB.prepare("UPDATE children SET daily_review_enabled=1, daily_review_seconds=60 WHERE id=?").bind(childId).run();
-    const review = await childDailyReview(env, childId, 480);
-    expect(review!.presentedAt).toBe(initial!.presentedAt);
-    expect(Date.parse(review!.acknowledgeAvailableAt) - Date.parse(review!.presentedAt)).toBe(60000);
-    expect((await acknowledgeChildDailyReview(env, childId, 480, review!.reviewDate, new Date(Date.parse(review!.presentedAt) + 30000).toISOString())).status).toBe("countdown");
-    expect((await acknowledgeChildDailyReview(env, childId, 480, review!.reviewDate, new Date(Date.parse(review!.presentedAt) + 60000).toISOString())).status).toBe("acknowledged");
-  });
-
-  it("lets parents update valid settings and rejects invalid reading times", async () => {
-    const token = id();
-    env.DB.prepare("INSERT INTO sessions (token, actor_type, actor_id, expires_at) VALUES (?, 'user', ?, ?)").bind(token, parentId, new Date(Date.now() + 86400000).toISOString()).run();
-    const updated = await handleApiRequest(request("PATCH", `/children/${childId}`, { dailyReviewEnabled: false, dailyReviewSeconds: 0 }, token), env, { waitUntil: () => {} });
+    env.DB.prepare("INSERT INTO sessions (token, actor_type, actor_id, expires_at) VALUES (?, 'user', ?, ?)").bind(hashSessionToken(token), parentId, new Date(Date.now() + 86400000).toISOString()).run();
+    const updated = await handleApiRequest(request("PATCH", `/children/${childId}`, { dailyReviewEnabled: false }, token), env, { waitUntil: () => {} });
     expect(updated.status).toBe(200);
-    expect(env.DB.prepare("SELECT daily_review_enabled, daily_review_seconds FROM children WHERE id=?").bind(childId).first()).toMatchObject({ daily_review_enabled: 0, daily_review_seconds: 0 });
-    const invalid = await handleApiRequest(request("PATCH", `/children/${childId}`, { dailyReviewSeconds: 301 }, token), env, { waitUntil: () => {} });
-    expect(invalid.status).toBe(400);
+    expect(env.DB.prepare("SELECT daily_review_enabled FROM children WHERE id=?").bind(childId).first()).toMatchObject({ daily_review_enabled: 0 });
+    expect(await childDailyReview(env, childId, 480)).toBeNull();
   });
 });

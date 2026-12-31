@@ -3,6 +3,8 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AsyncLocalStorage } from "node:async_hooks";
 
+const MAX_STMT_CACHE = 200;
+
 function normalizeParam(value) {
   if (value === undefined) return null;
   if (typeof value === "boolean") return value ? 1 : 0;
@@ -10,13 +12,13 @@ function normalizeParam(value) {
 }
 
 export class SqliteStatement {
-  #db;
+  #prepareStmt;
   #sql;
   #params = [];
   #execute;
 
-  constructor(db, sql, execute = (fn) => fn()) {
-    this.#db = db;
+  constructor(prepareStmt, sql, execute = (fn) => fn()) {
+    this.#prepareStmt = prepareStmt;
     this.#sql = sql;
     this.#execute = execute;
   }
@@ -28,42 +30,43 @@ export class SqliteStatement {
 
   run() {
     return this.#execute(() => {
-    const stmt = this.#db.prepare(this.#sql);
-    const info = stmt.run(...this.#params);
-    return {
-      success: true,
-      meta: {
-        changes: info.changes,
-        last_row_id: Number(info.lastInsertRowId)
-      }
-    };
+      const stmt = this.#prepareStmt(this.#sql);
+      const info = stmt.run(...this.#params);
+      return {
+        success: true,
+        meta: {
+          changes: info.changes,
+          last_row_id: Number(info.lastInsertRowId)
+        }
+      };
     });
   }
 
   all() {
     return this.#execute(() => {
-    const stmt = this.#db.prepare(this.#sql);
-    return { results: stmt.all(...this.#params), success: true };
+      const stmt = this.#prepareStmt(this.#sql);
+      return { results: stmt.all(...this.#params), success: true };
     });
   }
 
   first() {
     return this.#execute(() => {
-    const stmt = this.#db.prepare(this.#sql);
-    return stmt.get(...this.#params) ?? null;
+      const stmt = this.#prepareStmt(this.#sql);
+      return stmt.get(...this.#params) ?? null;
     });
   }
 
   raw() {
     return this.#execute(() => {
-    const stmt = this.#db.prepare(this.#sql);
-    return stmt.all(...this.#params).map((row) => Object.values(row));
+      const stmt = this.#prepareStmt(this.#sql);
+      return stmt.all(...this.#params).map((row) => Object.values(row));
     });
   }
 }
 
 export class SqliteDatabase {
   #db;
+  #stmtCache = new Map();
   #context = new AsyncLocalStorage();
   #owner = null;
   #tail = null;
@@ -84,8 +87,24 @@ export class SqliteDatabase {
     this.#db.exec("PRAGMA busy_timeout = 5000");
   }
 
+  #getPrepared(sql) {
+    const cached = this.#stmtCache.get(sql);
+    if (cached) {
+      this.#stmtCache.delete(sql);
+      this.#stmtCache.set(sql, cached);
+      return cached;
+    }
+    const stmt = this.#db.prepare(sql);
+    if (this.#stmtCache.size >= MAX_STMT_CACHE) {
+      const oldest = this.#stmtCache.keys().next().value;
+      if (oldest !== undefined) this.#stmtCache.delete(oldest);
+    }
+    this.#stmtCache.set(sql, stmt);
+    return stmt;
+  }
+
   prepare(sql) {
-    return new SqliteStatement(this.#db, sql, (fn) => this.#execute(fn));
+    return new SqliteStatement((query) => this.#getPrepared(query), sql, (fn) => this.#execute(fn));
   }
 
   #execute(fn) {
@@ -104,6 +123,8 @@ export class SqliteDatabase {
 
   exec(sql) {
     return this.#execute(() => {
+      // DDL changes may invalidate cached statements.
+      if (/\b(ALTER|CREATE|DROP)\b/i.test(sql)) this.#stmtCache.clear();
       this.#db.exec(sql);
       return { success: true };
     });
@@ -149,6 +170,7 @@ export class SqliteDatabase {
   }
 
   close() {
+    this.#stmtCache.clear();
     this.#db.close();
   }
 }

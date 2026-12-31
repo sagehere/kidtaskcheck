@@ -51,10 +51,16 @@ describe("business audit reproductions", () => {
     expect(await balance(env, "c")).toBe(105);
   });
   it("task set import distinguishes same title by period (A05)", async () => {
-    for (const [taskId, period] of [["d","daily"],["w","weekly"]])
-      env.DB.prepare("INSERT INTO tasks (id,parent_id,category_id,title,point_type,points,period) VALUES (?,'p','cat','Same','earn',5,?)").bind(taskId,period).run();
-    const result = await importConfig(env,"p",{taskSets:[{title:"Set",members:[{title:"Same",period:"daily"},{title:"Same",period:"weekly"}]}]});
+    const result = await importConfig(env, "p", {
+      categories: [{ name: "Cat" }],
+      tasks: [
+        { title: "Same", category_name: "Cat", period: "daily", points: 5, limit_count: 1 },
+        { title: "Same", category_name: "Cat", period: "weekly", points: 5, limit_count: 1 }
+      ],
+      taskSets: [{ title: "Set", windowType: "weekly", bonusPoints: 3, members: [{ title: "Same", period: "daily" }, { title: "Same", period: "weekly" }] }]
+    });
     expect(result.taskSets.created).toBe(1);
+    expect(env.DB.prepare("SELECT COUNT(*) n FROM task_set_members").first().n).toBe(2);
   });
   it("weekly penalty catches up when Monday was missed (A06)", async () => {
     env.DB.prepare("INSERT INTO tasks (id,parent_id,category_id,title,point_type,points,period,is_required,required_count,required_penalty_points,created_at,updated_at) VALUES ('t','p','cat','T','earn',5,'weekly',1,1,5,'2026-08-01T00:00:00.000Z','2026-08-01T00:00:00.000Z')").run();

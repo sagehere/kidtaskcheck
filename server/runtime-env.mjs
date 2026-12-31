@@ -12,6 +12,8 @@ export function createRuntimeEnv(overrides = {}) {
     ENVIRONMENT: process.env.ENVIRONMENT || "development",
     APP_URL: process.env.APP_URL || "",
     ALLOW_DEFAULT_ADMIN_PASSWORD: process.env.ALLOW_DEFAULT_ADMIN_PASSWORD || "",
+    TRUST_PROXY: process.env.TRUST_PROXY || "",
+    DATA_ENCRYPTION_KEY: process.env.DATA_ENCRYPTION_KEY || "",
     ...overrides
   };
 }

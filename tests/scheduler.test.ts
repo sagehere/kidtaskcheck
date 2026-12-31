@@ -1,7 +1,7 @@
 import { describe, expect, it, beforeEach } from "vitest";
 import { resetTestEnv } from "./helpers/setup";
 import { ensureAdmin, hashPassword, id } from "../server/api/utils.js";
-import { ensureAiScheduleImageJobs } from "../server/api/ai/cartoon-queue.js";
+import { ensureAiCartoonReportJobs } from "../server/api/ai/cartoon-queue.js";
 
 describe("schedulerTick shared tick", () => {
   let env: any, pid: string, cid: string, tid: string;
@@ -10,10 +10,10 @@ describe("schedulerTick shared tick", () => {
     env = resetTestEnv();
     await ensureAdmin(env);
     pid = id();
-    const pw = await hashPassword("ppw");
+    const pw = await hashPassword("ppw123");
     env.DB.prepare("INSERT INTO users (id, username, password_hash, role, display_name) VALUES (?, ?, ?, 'parent', 'TP')").bind(pid, "tp", pw).run();
     cid = id();
-    const cpw = await hashPassword("cpw");
+    const cpw = await hashPassword("cpw123");
     env.DB.prepare("INSERT INTO children (id, parent_id, username, password_hash, display_name, status) VALUES (?, ?, ?, ?, 'TC', 'active')").bind(cid, pid, "tc", cpw).run();
     env.DB.prepare("INSERT INTO task_categories (id, owner_id, name, icon_type, icon_value) VALUES ('cat-1', ?, 'Cat', 'emoji', '📚')").bind(pid).run();
     tid = id();
@@ -73,16 +73,16 @@ describe("schedulerTick shared tick", () => {
     expect(Number(balance.b)).toBe(95);
   });
 
-  it("recovers pending schedule image jobs through the scheduler", async () => {
-    await ensureAiScheduleImageJobs(env);
+  it("recovers pending cartoon report jobs through the scheduler", async () => {
+    await ensureAiCartoonReportJobs(env);
     const jobId = id();
-    env.DB.prepare("INSERT INTO ai_schedule_image_jobs (id, parent_id, child_id, job_key, status, retry_count, max_retries, created_at, updated_at, next_attempt_at) VALUES (?, ?, ?, 'current', 'pending', 2, 3, ?, ?, ?)")
+    env.DB.prepare("INSERT INTO ai_cartoon_report_jobs (id, parent_id, child_id, period_type, period_key, status, retry_count, max_retries, created_at, updated_at, next_attempt_at) VALUES (?, ?, ?, 'weekly', '2026-W23', 'pending', 2, 3, ?, ?, ?)")
       .bind(jobId, pid, cid, "2026-06-11T12:00:00.000Z", "2026-06-11T12:00:00.000Z", "2026-06-11T12:00:00.000Z")
       .run();
     env.DB.prepare("UPDATE children SET deleted_at=? WHERE id=?").bind("2026-06-11T12:00:00.000Z", cid).run();
     const { runScheduledAiRefresh } = await import("../server/api/ai/scheduled.js");
     const result = await runScheduledAiRefresh(env, new Date("2026-06-11T12:00:00.000Z"));
-    expect(result.scheduleImageQueue.failed).toBe(1);
-    expect(env.DB.prepare("SELECT status FROM ai_schedule_image_jobs WHERE id=?").bind(jobId).first()).toMatchObject({ status: "failed" });
+    expect(result.cartoonQueue.failed).toBe(1);
+    expect(env.DB.prepare("SELECT status FROM ai_cartoon_report_jobs WHERE id=?").bind(jobId).first()).toMatchObject({ status: "failed" });
   });
 });

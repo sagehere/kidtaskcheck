@@ -3,14 +3,14 @@ services:
     image: ${KIDTASK_IMAGE:-ghcr.io/sagehere/kidtaskcheck:latest}
     restart: unless-stopped
     ports:
-      - "100:3000"
+      - "${APP_PORT:-3000}:3000"
     environment:
       ENVIRONMENT: production
-      ADMIN_USERNAME: admin
-      ADMIN_PASSWORD: change-me-admin-password
-      APP_URL: https://your-domain.com
-      VAPID_SUBJECT: ${VAPID_SUBJECT:-}
-      WEBHOOK_ORIGINS: ${WEBHOOK_ORIGINS:-}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?请在 .env 或环境变量中设置 ADMIN_PASSWORD（至少 6 位）}
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-}
       DATABASE_PATH: /app/data/taskcheck.sqlite
       ENABLE_BUILTIN_SCHEDULER: "true"
     volumes:

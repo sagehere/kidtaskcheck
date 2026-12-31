@@ -1,66 +1,81 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { EmojiSource, EmojiOption } from "../types/api";
 
-function unifiedToEmoji(unified: string) {
-  return unified.split("-").map((part) => String.fromCodePoint(parseInt(part, 16))).join("");
+type EmojiCatalog = {
+  categories: readonly string[];
+  items: readonly (readonly [string, string, number])[];
+};
+
+const FALLBACK_CATALOG: EmojiCatalog = {
+  categories: ["常用"],
+  items: ["⭐", "✅", "📚", "🧩", "🎁", "🏅", "✨", "🌱", "🧹", "🏃", "❤️", "🎯"].map((emoji) => [emoji, emoji, 0] as const)
+};
+
+let cachedCatalog: EmojiCatalog | null = null;
+let catalogPromise: Promise<EmojiCatalog> | null = null;
+
+async function loadEmojiCatalog(): Promise<EmojiCatalog> {
+  if (cachedCatalog) return cachedCatalog;
+  if (!catalogPromise) {
+    catalogPromise = import("../lib/emojiData")
+      .then((mod) => {
+        cachedCatalog = { categories: mod.EMOJI_CATEGORIES, items: mod.EMOJI_ITEMS };
+        return cachedCatalog;
+      })
+      .catch(() => {
+        catalogPromise = null;
+        return FALLBACK_CATALOG;
+      });
+  }
+  return catalogPromise;
 }
 
-let allOptions: EmojiOption[] | null = null;
-let optionsPromise: Promise<EmojiOption[]> | null = null;
-const fallbackOptions: EmojiOption[] = ["⭐", "✅", "📚", "🧩", "🎁", "🏅", "✨", "🌱", "🧹", "🏃", "❤️", "🎯"].map((emoji, sortOrder) => ({ emoji, name: emoji, shortNames: [], category: "常用", sortOrder, search: "", rank: 0 }));
-
-async function buildEmojiOptions(): Promise<EmojiOption[]> {
-  if (allOptions) return allOptions;
-  if (!optionsPromise) optionsPromise = import("emoji-datasource/emoji.json").then(({ default: rawEmojiData }) => {
-    const seen = new Set<string>();
-    const options: EmojiOption[] = [];
-    for (const source of rawEmojiData as EmojiSource[]) {
-      const names = source.short_names?.length ? source.short_names : [source.short_name];
-      if (names.some((name) => name?.startsWith("flag-"))) continue;
-      const emoji = unifiedToEmoji(source.unified);
-      if (seen.has(emoji)) continue;
-      seen.add(emoji);
-      options.push({ emoji, name: source.name, shortNames: source.short_names?.length ? source.short_names : [source.short_name], category: source.category, sortOrder: source.sort_order, search: "", rank: 0 });
-    }
-    allOptions = options.sort((a, b) => a.category.localeCompare(b.category) || a.sortOrder - b.sortOrder);
-    return allOptions;
-  }).catch((error) => { optionsPromise = null; throw error; });
-  return optionsPromise;
-}
+const MAX_RENDERED_ITEMS = 160;
 
 export function EmojiSelect({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const [options, setOptions] = useState<EmojiOption[]>([]);
+  const [catalog, setCatalog] = useState<EmojiCatalog | null>(cachedCatalog);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const [retry, setRetry] = useState(0);
+  const [activeCategory, setActiveCategory] = useState(0);
+  const [query, setQuery] = useState("");
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open || options.length > 0) return;
+    if (!open || catalog) return;
     let cancelled = false;
     setLoading(true);
-    setFailed(false);
-    buildEmojiOptions().then((result) => {
-      if (cancelled) return;
-      setOptions(result);
-    }).catch(() => {
-      if (!cancelled) { setOptions(fallbackOptions); setFailed(true); }
-    }).finally(() => {
-      if (!cancelled) setLoading(false);
-    });
-    return () => { cancelled = true; };
-  }, [open, retry]);
+    loadEmojiCatalog()
+      .then((loaded) => {
+        if (!cancelled) setCatalog(loaded);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, catalog]);
 
   useEffect(() => {
     function onClickOutside(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node))
-        setOpen(false);
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     }
     if (open) document.addEventListener("mousedown", onClickOutside);
     return () => document.removeEventListener("mousedown", onClickOutside);
   }, [open]);
+
+  const filtered = useMemo(() => {
+    if (!catalog) return [];
+    const keyword = query.trim().toLowerCase();
+    if (keyword) {
+      return catalog.items
+        .filter(([emoji, name]) => emoji.includes(keyword) || name.includes(keyword))
+        .slice(0, MAX_RENDERED_ITEMS);
+    }
+    return catalog.items
+      .filter(([, , catIdx]) => catIdx === activeCategory)
+      .slice(0, MAX_RENDERED_ITEMS);
+  }, [catalog, activeCategory, query]);
 
   return (
     <div className="emoji-select" ref={ref}>
@@ -73,17 +88,47 @@ export function EmojiSelect({ value, onChange }: { value: string; onChange: (val
             <span>选择符号</span>
             <button type="button" className="icon" onClick={() => setOpen(false)}><X size={16} /></button>
           </div>
+          <div style={{ padding: "0.35rem 0.5rem" }}>
+            <input
+              type="search"
+              placeholder="搜索英文名或符号，如 star / book"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              style={{ width: "100%" }}
+            />
+          </div>
+          {catalog && !query.trim() && (
+            <div className="tabs" style={{ padding: "0 0.5rem 0.35rem", flexWrap: "wrap", gap: "0.25rem" }}>
+              {catalog.categories.map((label, idx) => (
+                <button
+                  key={label}
+                  type="button"
+                  className={activeCategory === idx ? "active" : ""}
+                  style={{ fontSize: "0.78rem", padding: "0.2rem 0.45rem" }}
+                  onClick={() => setActiveCategory(idx)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="emoji-grid">
             {loading ? (
               <span className="empty">加载中...</span>
-            ) : (
-              <>{failed && <div className="empty">完整符号加载失败，正在显示常用符号。<button type="button" className="secondary" onClick={() => { setOptions([]); setRetry((value) => value + 1); }}>重试完整符号</button></div>}{options.map((opt) => (
-                <button key={opt.emoji} type="button" className={opt.emoji === value ? "active" : ""}
-                  onClick={() => { onChange(opt.emoji); setOpen(false); }}
-                  title={opt.name}>
-                  {opt.emoji}
+            ) : filtered.length ? (
+              filtered.map(([emoji, name]) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  className={emoji === value ? "active" : ""}
+                  onClick={() => { onChange(emoji); setOpen(false); }}
+                  title={name}
+                >
+                  {emoji}
                 </button>
-              ))}</>
+              ))
+            ) : (
+              <span className="empty">未找到匹配符号</span>
             )}
           </div>
         </div>

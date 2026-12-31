@@ -1,12 +1,15 @@
-function pad(value) {
-    return String(value).padStart(2, "0");
-}
+// Auto-generated from src/lib/domain.ts via `npm run sync:domain`. Do not edit manually.
 export const DEFAULT_TIMEZONE_OFFSET_MINUTES = 480;
 export const DEFAULT_WEEKDAYS = [1, 2, 3, 4, 5, 6, 0];
 const MINUTE_MS = 60000;
+function pad(value) {
+    return String(value).padStart(2, "0");
+}
 export function toDate(input) {
-    if (input instanceof Date) return input;
-    if (!input) return new Date();
+    if (input instanceof Date)
+        return input;
+    if (!input)
+        return new Date();
     // SQLite CURRENT_TIMESTAMP is UTC, although its text has no zone suffix.
     const value = /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d+)?$/.test(input) ? input.replace(" ", "T") + "Z" : input;
     return new Date(value);
@@ -258,11 +261,14 @@ export function daysWithoutEvents(inputs, input, timezoneOffsetMinutes = DEFAULT
     }
     return days;
 }
-
 export function submissionDeadlineText(period, value) {
-  if (!value) return "";
-  if (period === "daily") return value.time ? `提交截止：每日 ${value.time}` : "";
-  if (period === "weekly") return `提交截止：周${["日", "一", "二", "三", "四", "五", "六"][Number(value.weekday || 7) % 7]} ${value.time || ""}`;
-  if (period === "monthly") return `提交截止：每月${value.day}日 ${value.time || ""}`;
-  return value.at ? `提交截止：${value.at.replace("T", " ")}` : "";
+    if (!value)
+        return "";
+    if (period === "daily")
+        return value.time ? `提交截止：每日 ${value.time}` : "";
+    if (period === "weekly")
+        return `提交截止：周${["日", "一", "二", "三", "四", "五", "六"][Number(value.weekday || 7) % 7]} ${value.time || ""}`;
+    if (period === "monthly")
+        return `提交截止：每月${value.day}日 ${value.time || ""}`;
+    return value.at ? `提交截止：${value.at.replace("T", " ")}` : "";
 }

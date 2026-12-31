@@ -3,12 +3,12 @@ import { resetTestEnv } from "./helpers/setup";
 import { archiveOldActivity, cleanupAiJobHistory, hardDeleteSoftDeleted, hashPassword, id } from "../server/api/utils.js";
 import { ensureAiGenerationQueue } from "../server/api/ai/queue.js";
 import { ensureAiScheduledRefreshRuns } from "../server/api/ai/scheduled.js";
-import { ensureAiCartoonReportJobs, ensureAiPrintChecklistImageJobs, ensureAiScheduleImageJobs } from "../server/api/ai/cartoon-queue.js";
+import { ensureAiCartoonReportJobs } from "../server/api/ai/cartoon-queue.js";
 
 async function seedFamily(env: any) {
   const parentId = id();
   const childId = id();
-  const pw = await hashPassword("pw");
+  const pw = await hashPassword("pw1234");
   env.DB.prepare("INSERT INTO users (id, username, password_hash, role, display_name) VALUES (?, ?, ?, 'parent', 'Parent')").bind(parentId, `p-${parentId}`, pw).run();
   env.DB.prepare("INSERT INTO children (id, parent_id, username, password_hash, display_name, status) VALUES (?, ?, ?, ?, 'Child', 'active')").bind(childId, parentId, `c-${childId}`, pw).run();
   return { parentId, childId };
@@ -48,8 +48,6 @@ describe("maintenance cleanup", () => {
     await ensureAiGenerationQueue(env);
     await ensureAiScheduledRefreshRuns(env);
     await ensureAiCartoonReportJobs(env);
-    await ensureAiPrintChecklistImageJobs(env);
-    await ensureAiScheduleImageJobs(env);
     const old = "2026-01-01T00:00:00.000Z";
     const recent = "2026-05-01T00:00:00.000Z";
     const cutoff = "2026-04-01T00:00:00.000Z";
@@ -59,8 +57,6 @@ describe("maintenance cleanup", () => {
     env.DB.prepare("INSERT INTO ai_generation_queue (id, parent_id, child_id, type, period_key, status, retry_count, max_retries, created_at) VALUES ('q-pending', ?, ?, 'greeting', '2026-01-02', 'pending', 0, 3, ?)").bind(parentId, childId, old).run();
     env.DB.prepare("INSERT INTO ai_scheduled_refresh_runs (job_type, period_key, status, triggered_at, completed_at) VALUES ('greeting_daily', 'old', 'completed', ?, ?), ('greeting_daily', 'pending', 'processing', ?, NULL)").bind(old, old, old).run();
     env.DB.prepare("INSERT INTO ai_cartoon_report_jobs (id, parent_id, child_id, period_type, period_key, status, retry_count, max_retries, created_at, updated_at, completed_at) VALUES ('cartoon-old', ?, ?, 'weekly', 'old', 'failed', 3, 3, ?, ?, ?)").bind(parentId, childId, old, old, old).run();
-    env.DB.prepare("INSERT INTO ai_print_checklist_image_jobs (id, parent_id, child_id, job_key, status, retry_count, max_retries, created_at, updated_at, completed_at) VALUES ('print-old', ?, ?, 'old', 'completed', 0, 3, ?, ?, ?)").bind(parentId, childId, old, old, old).run();
-    env.DB.prepare("INSERT INTO ai_schedule_image_jobs (id, parent_id, child_id, job_key, status, retry_count, max_retries, created_at, updated_at, completed_at) VALUES ('schedule-old', ?, ?, 'old', 'completed', 0, 3, ?, ?, ?)").bind(parentId, childId, old, old, old).run();
 
     await cleanupAiJobHistory(env, cutoff);
 
@@ -70,8 +66,6 @@ describe("maintenance cleanup", () => {
     expect(env.DB.prepare("SELECT period_key FROM ai_scheduled_refresh_runs WHERE period_key='old'").first()).toBeNull();
     expect(env.DB.prepare("SELECT period_key FROM ai_scheduled_refresh_runs WHERE period_key='pending'").first()).toBeTruthy();
     expect(env.DB.prepare("SELECT id FROM ai_cartoon_report_jobs WHERE id='cartoon-old'").first()).toBeNull();
-    expect(env.DB.prepare("SELECT id FROM ai_print_checklist_image_jobs WHERE id='print-old'").first()).toBeNull();
-    expect(env.DB.prepare("SELECT id FROM ai_schedule_image_jobs WHERE id='schedule-old'").first()).toBeNull();
   });
 
   it("skips hard deletion of soft-deleted tasks and rewards that still have history references", async () => {

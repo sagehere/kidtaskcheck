@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  verify:
+    name: Build, Check & Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify domain sync
+        run: npm run check:domain
+
+      - name: Syntax check server and scripts
+        run: npm run check:server
+
+      - name: Typecheck and build frontend
+        run: npm run build
+
+      - name: Run tests (UTC)
+        env:
+          TZ: UTC
+        run: npm test
+
+      - name: Run tests (Asia/Shanghai)
+        env:
+          TZ: Asia/Shanghai
+        run: npm test

@@ -1,6 +1,7 @@
-import { toDate } from "../lib/domain";
 import { ReactNode, useEffect } from "react";
 import { Check, Trash2 } from "lucide-react";
+import { toDate } from "../lib/domain";
+import { Notification } from "../types/api";
 
 export function Field(props: { label: string; children: ReactNode; group?: boolean }) {
   if (props.group) return <fieldset className="field field-group"><legend>{props.label}</legend>{props.children}</fieldset>;
@@ -67,8 +68,7 @@ export function EditDialog({ title, icon: dialogIcon, children, onClose }: { tit
   );
 }
 
-export function icon(type: string, value: string, label: string) {
-  if (type === "gallery_image") return <img className="visual" src={value} alt={label} loading="lazy" decoding="async" referrerPolicy="no-referrer" />;
+export function icon(_type: string, value: string, label: string) {
   return <span className="emoji" role="img" aria-label={label}>{value || "⭐"}</span>;
 }
 
@@ -151,7 +151,7 @@ export function weekdayLabel(value: unknown) {
 export function weekdayLimitSuffix(value: unknown) {
   const days = normalizeWeekdaysLocal(value);
   if (days.length === 7) return "";
-  return `（限${WEEKDAY_OPTIONS_LOCAL.filter((item) => days.includes(item.value)).map((item) => item.label.replace("周", "周")).join("、")}）`;
+  return `（限${WEEKDAY_OPTIONS_LOCAL.filter((item) => days.includes(item.value)).map((item) => item.label).join("、")}）`;
 }
 
 export function rewardDisplayTitle(item: any) {
@@ -159,7 +159,19 @@ export function rewardDisplayTitle(item: any) {
 }
 
 export function formatSource(value: string) {
-  const labels: Record<string, string> = { task: "任务", reward: "奖励兑换", reward_cancel: "兑换退回", manual_deduction: "即时扣分", praise: "表扬", criticism: "批评" };
+  const labels: Record<string, string> = {
+    task: "任务",
+    task_set: "任务集奖励",
+    task_set_bonus: "任务集奖励",
+    reward: "奖励兑换",
+    reward_cancel: "兑换退回",
+    manual_deduction: "即时扣分",
+    praise: "表扬",
+    criticism: "批评",
+    feedback_recall: "反馈撤回",
+    task_required_penalty: "必做未完成扣分",
+    task_required_penalty_refund: "必做扣分退回"
+  };
   return labels[value] || value;
 }
 
@@ -167,13 +179,12 @@ export function formatNotificationSource(item: Notification) {
   if (item.sourceLabel || item.sourceTypeLabel) return item.sourceLabel || item.sourceTypeLabel;
   const labels: Record<string, string> = {
     task_submitted: "任务", task_approved: "任务", task_rejected: "任务",
+    task_set_bonus: "任务集奖励",
     reward_requested: "奖励", reward_redeemed: "奖励", reward_cancelled: "奖励",
     praise: "表扬", criticism: "批评"
   };
   return labels[item.event_type || ""] || "";
 }
-
-import { Notification } from "../types/api";
 
 export function PrerequisiteEditor({ tasks, value, onChange }: { tasks: any[]; value: { taskId: string; requiredCount: number }[]; onChange: (value: { taskId: string; requiredCount: number }[]) => void }) {
   function addPrerequisite() {

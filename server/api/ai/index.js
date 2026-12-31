@@ -16,7 +16,7 @@ export {
 } from "./cache.js";
 
 export {
-    generateParentAiGreeting, generateReportCommentary, generateCartoonReportImage, generatePrintChecklistImage, generateScheduleImage,
+    generateParentAiGreeting, generateReportCommentary, generateCartoonReportImage,
     previousCompletedReportRange, collectReportData, collectReportComparison, buildCartoonReportPrompt,
 } from "./orchestrator.js";
 
@@ -31,8 +31,4 @@ export {
 export {
     ensureAiCartoonReportJobs, enqueueCartoonReportJob, loadCartoonReportJob,
     publicCartoonJob, processCartoonReportJobs,
-    ensureAiPrintChecklistImageJobs, enqueuePrintChecklistImageJob, loadPrintChecklistImageJob,
-    publicPrintChecklistJob, processPrintChecklistImageJobs,
-    ensureAiScheduleImageJobs, enqueueScheduleImageJob, loadScheduleImageJob,
-    publicScheduleImageJob, processScheduleImageJobs,
 } from "./cartoon-queue.js";

@@ -4,7 +4,6 @@ COPY package*.json ./
 RUN npm ci
 COPY index.html tsconfig.json types.d.ts vite.config.mjs ./
 COPY src ./src
-COPY public ./public
 COPY scripts/sync-domain.mjs ./scripts/sync-domain.mjs
 RUN npm run check:domain && npm run build
 

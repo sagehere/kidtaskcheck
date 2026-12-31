@@ -17,8 +17,9 @@ COPY server ./server
 COPY scripts ./scripts
 COPY migrations ./migrations
 RUN find server scripts -type f \( -name '*.js' -o -name '*.mjs' \) -exec node --check {} + \
+  && chmod +x /app/scripts/docker-entrypoint.sh \
   && mkdir -p /app/data \
   && chown -R node:node /app
-USER node
 EXPOSE 3000
+ENTRYPOINT ["/app/scripts/docker-entrypoint.sh"]
 CMD ["node", "server/index.mjs"]

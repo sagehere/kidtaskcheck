@@ -15,7 +15,6 @@ const port = Number(process.env.PORT || 3000);
 const host = process.env.HOST || "0.0.0.0";
 const databasePath = resolve(process.env.DATABASE_PATH || join(root, "data", "taskcheck.sqlite"));
 const migrationsDir = resolve(process.env.MIGRATIONS_DIR || join(root, "migrations"));
-const trustProxy = ["true", "1"].includes(String(process.env.TRUST_PROXY || "").toLowerCase());
 
 function runMigrations() {
   if (!existsSync(migrationsDir)) {
@@ -74,10 +73,8 @@ function requestBody(req) {
 }
 
 function resolveProto(req) {
-  if (trustProxy) {
-    const raw = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
-    if (raw === "https" || raw === "http") return raw;
-  }
+  const raw = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+  if (raw === "https" || raw === "http") return raw;
   return req.socket?.encrypted ? "https" : "http";
 }
 

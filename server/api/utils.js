@@ -2108,14 +2108,21 @@ export function validateNonGetRequest(request, env) {
         return;
     }
     const url = new URL(request.url);
-    const allowed = [url.origin];
-    if (env.APP_URL) {
-        try { allowed.push(new URL(env.APP_URL).origin); } catch {}
+    const allowed = new Set([url.origin]);
+    const rawForwardedProto = String(request.headers.get("x-forwarded-proto") || "").split(",")[0].trim().toLowerCase();
+    if (rawForwardedProto === "https" || rawForwardedProto === "http") {
+        allowed.add(`${rawForwardedProto}://${url.host}`);
     }
+    if (env.APP_URL) {
+        try { allowed.add(new URL(env.APP_URL).origin); } catch {}
+    }
+    let sourceOrigin;
     try {
-        const sourceOrigin = new URL(origin || referer || "").origin;
-        if (!allowed.includes(sourceOrigin)) throw fail("FORBIDDEN", "请求来源不允许", 403);
+        sourceOrigin = new URL(origin || referer || "").origin;
     } catch {
         throw fail("FORBIDDEN", "请求来源格式不正确", 403);
+    }
+    if (!allowed.has(sourceOrigin)) {
+        throw fail("FORBIDDEN", "请求来源不允许", 403);
     }
 }

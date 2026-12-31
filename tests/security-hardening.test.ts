@@ -13,7 +13,7 @@ import {
   validatePasswordStrength,
   verifyPassword
 } from "../server/api/lib/security.js";
-import { ensureAdmin, id } from "../server/api/utils.js";
+import { ensureAdmin, id, validateNonGetRequest } from "../server/api/utils.js";
 import { handleAuthRoutes } from "../server/api/routes/auth.js";
 import { handleChildRoutes } from "../server/api/routes/child.js";
 import { handleParentRoutes } from "../server/api/routes/parent.js";
@@ -231,5 +231,43 @@ describe("Security Hardening", () => {
 
     const loaded = await getParentAiServiceConfig(encEnv, parentId);
     expect(loaded.apiKey).toBe("sk-encrypted-key-abc");
+  });
+
+  it("allows same-host HTTPS origin behind reverse proxy and distinguishes disallowed vs malformed origins", async () => {
+    const proxiedReq = new Request("http://family.example.com/api/tasks/leave", {
+      method: "POST",
+      headers: {
+        origin: "https://family.example.com",
+        "x-forwarded-proto": "https"
+      }
+    });
+    expect(() => validateNonGetRequest(proxiedReq, { ENVIRONMENT: "production" })).not.toThrow();
+
+    const evilReq = new Request("http://family.example.com/api/tasks/leave", {
+      method: "POST",
+      headers: {
+        origin: "https://evil.example.com",
+        "x-forwarded-proto": "https"
+      }
+    });
+    try {
+      validateNonGetRequest(evilReq, { ENVIRONMENT: "production" });
+      expect.unreachable("should reject cross-origin");
+    } catch (res: any) {
+      expect(res.status).toBe(403);
+      expect((await res.json()).error.message).toBe("请求来源不允许");
+    }
+
+    const malformedReq = new Request("http://family.example.com/api/tasks/leave", {
+      method: "POST",
+      headers: { origin: "not-a-valid-origin" }
+    });
+    try {
+      validateNonGetRequest(malformedReq, { ENVIRONMENT: "production" });
+      expect.unreachable("should reject malformed origin");
+    } catch (res: any) {
+      expect(res.status).toBe(403);
+      expect((await res.json()).error.message).toBe("请求来源格式不正确");
+    }
   });
 });

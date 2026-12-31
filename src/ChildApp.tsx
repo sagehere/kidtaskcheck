@@ -837,7 +837,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       {scheduleError && <div className="error" role="alert">{scheduleError}<button type="button" className="secondary" onClick={() => void loadSchedule()}>重试日程</button></div>}
       {error && <div className="actions" style={{ justifyContent: "center", marginBottom: "0.5rem" }}><button className="secondary" onClick={() => void load()}>重试</button></div>}
 
-      <section className="panel">
+      <section className="panel" style={{ marginTop: 16 }}>
         <div className="panel-title"><Award /><h2>成就墙</h2><small>已展示 {dash.achievements.length}/3</small></div>
         <div className="cards scroll-list">
           {dash.achievements.length ? dash.achievements.map((item: any) => (
@@ -875,7 +875,12 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           <section className="panel child-panel">
             <div className="panel-title task-wall-title">
               <ClipboardCheck /><h2>任务墙</h2>{!round && !showScheduleOnWall && <small className="task-wall-sort-hint">长按或用按钮排序</small>}
-              {typeof speechSynthesis !== "undefined" && <label><input type="checkbox" checked={readTitles} onChange={(e) => setReadTitles(e.target.checked)} />朗读按钮</label>}
+              {typeof speechSynthesis !== "undefined" && (
+                <label className="toggle">
+                  <input type="checkbox" checked={readTitles} onChange={(e) => setReadTitles(e.target.checked)} />
+                  <span>朗读按钮</span>
+                </label>
+              )}
               {!round && <button id="start-round" className="secondary" disabled={!sortedTasks.some((t) => t.canSubmit)} onClick={startRound}>逐项打卡</button>}
               <label className="toggle schedule-wall-toggle">
                 <input type="checkbox" disabled={!!round} checked={showScheduleOnWall} onChange={(e) => setShowScheduleOnWall(e.target.checked)} />
@@ -990,21 +995,22 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       )}
 
       {activeTab === "tasks" && !round && (
-        <section className="panel stack">
-          <label>
-            我的每周进步
+        <section className="panel stack" style={{ marginTop: 16 }}>
+          <div className="panel-title compact-title"><Star size={18} /><h2>我的每周进步</h2></div>
+          <label className="field">
+            <span>选择习惯</span>
             <select value={habit} onChange={(e) => { setHabit(e.target.value); setStats(null); }}>
               <option value="">选择一项习惯</option>
               {sortedTasks.map((t) => <option value={t.id} key={t.id}>{t.title}</option>)}
             </select>
           </label>
           {habit && (
-            <div role="status">
+            <div role="status" className="setting-section">
               {!stats ? "正在统计…" : stats.error ? "任务不可用或统计失败" : (
                 <>
-                  <p>本周 {daysText(stats.current)} · 上周 {daysText(stats.previous)} · {stats.incomplete ? "可核实周最佳" : "历史最佳"} {daysText(stats.best)}</p>
+                  <p style={{ margin: 0 }}>本周 {daysText(stats.current)} · 上周 {daysText(stats.previous)} · {stats.incomplete ? "可核实周最佳" : "历史最佳"} {daysText(stats.best)}</p>
                   {stats.best != null && stats.current > stats.best && <strong>超过此前最佳！</strong>}
-                  <small>按提交日期统计审核通过的天数，最佳取已结束的完整周。{stats.incomplete && "历史记录不全，已排除缺失的周。"}</small>
+                  <small className="muted">按提交日期统计审核通过的天数，最佳取已结束的完整周。{stats.incomplete && "历史记录不全，已排除缺失的周。"}</small>
                 </>
               )}
             </div>

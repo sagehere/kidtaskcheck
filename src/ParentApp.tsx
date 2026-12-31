@@ -797,18 +797,19 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
             ))}
           </div>
 
+          {dashboard.helpRequests?.length > 0 && (
+            <section className="panel stack" style={{ marginTop: 16 }}>
+              <div className="panel-title"><MessageSquare /><h2>孩子求助</h2></div>
+              {dashboard.helpRequests.map((h: any) => (
+                <article className="row" key={h.id}>
+                  <div><strong>{h.display_name} · {h.title}</strong><span>{h.reason}</span></div>
+                  <button className="secondary" onClick={() => run(() => api("/tasks/help/" + h.id, { method: "PATCH", body: "{}" }), "已通知孩子")}>确认收到</button>
+                </article>
+              ))}
+            </section>
+          )}
+
           <div className="grid two">
-            {dashboard.helpRequests?.length > 0 && (
-              <section className="panel stack">
-                <h2>孩子求助</h2>
-                {dashboard.helpRequests.map((h: any) => (
-                  <article className="row" key={h.id}>
-                    <div><strong>{h.display_name} · {h.title}</strong><span>{h.reason}</span></div>
-                    <button className="secondary" onClick={() => run(() => api("/tasks/help/" + h.id, { method: "PATCH", body: "{}" }), "已通知孩子")}>确认收到</button>
-                  </article>
-                ))}
-              </section>
-            )}
             <ReviewPanel
               target={reviewTarget}
               onLocated={() => setReviewTarget("")}
@@ -821,24 +822,23 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
             <RedemptionPanel items={dashboard.pendingRedemptions || []} onFinish={finishRedemption} />
           </div>
 
-          <div className="grid two">
-            <PraiseCriticismPanel
-              children={children}
-              templates={feedbackTemplates.filter((item) => item.is_active !== 0)}
-              onSubmit={applyFeedback}
-            />
-            <TodayAdjustmentsPanel
-              children={children}
-              tasks={tasks}
-              requiredPenaltyExemptions={dashboard.requiredPenaltyExemptions || []}
-              submissionDeadlineExemptions={dashboard.submissionDeadlineExemptions || []}
-              onRefresh={refreshWorkspace}
-              onExemptRequiredPenalty={exemptRequiredPenalty}
-              onRevokeRequiredPenalty={revokeRequiredPenaltyExemption}
-              onExemptSubmissionDeadline={exemptSubmissionDeadline}
-              onRevokeSubmissionDeadline={revokeSubmissionDeadlineExemption}
-            />
-          </div>
+          <PraiseCriticismPanel
+            children={children}
+            templates={feedbackTemplates.filter((item) => item.is_active !== 0)}
+            onSubmit={applyFeedback}
+          />
+
+          <TodayAdjustmentsPanel
+            children={children}
+            tasks={tasks}
+            requiredPenaltyExemptions={dashboard.requiredPenaltyExemptions || []}
+            submissionDeadlineExemptions={dashboard.submissionDeadlineExemptions || []}
+            onRefresh={refreshWorkspace}
+            onExemptRequiredPenalty={exemptRequiredPenalty}
+            onRevokeRequiredPenalty={revokeRequiredPenaltyExemption}
+            onExemptSubmissionDeadline={exemptSubmissionDeadline}
+            onRevokeSubmissionDeadline={revokeSubmissionDeadlineExemption}
+          />
         </>
       )}
 
@@ -866,8 +866,8 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
             <div className="cards">
               {children.length ? children.map((child) => (
                 <article className="mini-card" key={child.id}>
-                  <div><strong>{child.display_name}</strong><small>{child.username}</small></div>
-                  <div className="actions">
+                  <div className="child-card-head"><strong>{child.display_name}</strong><small>{child.username}</small></div>
+                  <div className="actions wrap">
                     <button className="secondary" onClick={() => setLedgerChild(child)}>积分清单</button>
                     <button className="secondary" onClick={() => setReportChild(child)}><Printer size={16} />报告</button>
                     <button className="secondary" onClick={() => void refundChildReward(child)}>退款</button>
@@ -985,20 +985,26 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
           )}
           <section className="panel setting-group">
             <div className="panel-title"><KeyRound /><h2>修改密码与称谓</h2></div>
-            <form className="stack compact" onSubmit={updateProfile}>
-              <Field label="操作者称谓">
-                <input value={profileForm.operatorLabel} onChange={(e) => setProfileForm({ ...profileForm, operatorLabel: e.target.value })} placeholder={me.displayName} />
-              </Field>
-              <Field label="当前密码">
-                <input value={profileForm.currentPassword} onChange={(e) => setProfileForm({ ...profileForm, currentPassword: e.target.value })} type="password" autoComplete="current-password" />
-              </Field>
-              <Field label="新密码（至少 6 位）">
-                <input value={profileForm.newPassword} onChange={(e) => setProfileForm({ ...profileForm, newPassword: e.target.value })} type="password" minLength={6} autoComplete="new-password" />
-              </Field>
-              <Field label="确认新密码">
-                <input value={profileForm.confirmPassword} onChange={(e) => setProfileForm({ ...profileForm, confirmPassword: e.target.value })} type="password" minLength={6} autoComplete="new-password" />
-              </Field>
-              <button className="primary"><KeyRound size={18} />保存账号设置</button>
+            <form className="stack" onSubmit={updateProfile}>
+              <div className="grid two compact-fields">
+                <Field label="操作者称谓">
+                  <input value={profileForm.operatorLabel} onChange={(e) => setProfileForm({ ...profileForm, operatorLabel: e.target.value })} placeholder={me.displayName} />
+                </Field>
+                <Field label="当前密码">
+                  <input value={profileForm.currentPassword} onChange={(e) => setProfileForm({ ...profileForm, currentPassword: e.target.value })} type="password" autoComplete="current-password" />
+                </Field>
+              </div>
+              <div className="grid two compact-fields">
+                <Field label="新密码（至少 6 位）">
+                  <input value={profileForm.newPassword} onChange={(e) => setProfileForm({ ...profileForm, newPassword: e.target.value })} type="password" minLength={6} autoComplete="new-password" />
+                </Field>
+                <Field label="确认新密码">
+                  <input value={profileForm.confirmPassword} onChange={(e) => setProfileForm({ ...profileForm, confirmPassword: e.target.value })} type="password" minLength={6} autoComplete="new-password" />
+                </Field>
+              </div>
+              <div className="actions">
+                <button className="primary"><KeyRound size={18} />保存账号设置</button>
+              </div>
             </form>
           </section>
           <AiServicePanel

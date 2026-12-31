@@ -199,31 +199,37 @@ export function AdminApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       </section>
 
       <div className={"grid two " + (activeTab === "accounts" ? "" : "is-hidden")}>
-        <section className="panel setting-group">
+        <section className="panel">
           <div className="panel-title">
             <Shield />
             <h2>管理员账号设置</h2>
           </div>
-          <form className="stack compact" onSubmit={updateProfile}>
-            <Field label="管理员账号">
-              <input value={profileForm.username} onChange={(e) => setProfileForm({ ...profileForm, username: e.target.value })} autoComplete="username" required />
-            </Field>
-            <Field label="显示名">
-              <input value={profileForm.displayName} onChange={(e) => setProfileForm({ ...profileForm, displayName: e.target.value })} required />
-            </Field>
+          <form className="stack" onSubmit={updateProfile}>
+            <div className="grid two compact-fields">
+              <Field label="管理员账号">
+                <input value={profileForm.username} onChange={(e) => setProfileForm({ ...profileForm, username: e.target.value })} autoComplete="username" required />
+              </Field>
+              <Field label="显示名">
+                <input value={profileForm.displayName} onChange={(e) => setProfileForm({ ...profileForm, displayName: e.target.value })} required />
+              </Field>
+            </div>
             <Field label="当前密码">
               <input value={profileForm.currentPassword} onChange={(e) => setProfileForm({ ...profileForm, currentPassword: e.target.value })} type="password" autoComplete="current-password" required />
             </Field>
-            <Field label="新密码（至少 6 位，留空不改）">
-              <input value={profileForm.newPassword} onChange={(e) => setProfileForm({ ...profileForm, newPassword: e.target.value })} type="password" minLength={6} autoComplete="new-password" />
-            </Field>
-            <Field label="确认新密码">
-              <input value={profileForm.confirmPassword} onChange={(e) => setProfileForm({ ...profileForm, confirmPassword: e.target.value })} type="password" minLength={6} autoComplete="new-password" />
-            </Field>
-            <button className="primary">
-              <KeyRound size={18} />
-              保存管理员账号
-            </button>
+            <div className="grid two compact-fields">
+              <Field label="新密码（至少 6 位，留空不改）">
+                <input value={profileForm.newPassword} onChange={(e) => setProfileForm({ ...profileForm, newPassword: e.target.value })} type="password" minLength={6} autoComplete="new-password" />
+              </Field>
+              <Field label="确认新密码">
+                <input value={profileForm.confirmPassword} onChange={(e) => setProfileForm({ ...profileForm, confirmPassword: e.target.value })} type="password" minLength={6} autoComplete="new-password" />
+              </Field>
+            </div>
+            <div className="actions">
+              <button className="primary">
+                <KeyRound size={18} />
+                保存管理员账号
+              </button>
+            </div>
           </form>
         </section>
 
@@ -232,22 +238,26 @@ export function AdminApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
             <UserRound />
             <h2>家长用户</h2>
           </div>
-          <form className="stack compact" onSubmit={createUser}>
-            <Field label="账号">
-              <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required />
-            </Field>
-            <Field label="显示名">
-              <input value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} required />
-            </Field>
+          <form className="stack" onSubmit={createUser}>
+            <div className="grid two compact-fields">
+              <Field label="账号">
+                <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required />
+              </Field>
+              <Field label="显示名">
+                <input value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} required />
+              </Field>
+            </div>
             <Field label="初始密码（至少 6 位）">
               <input type="password" minLength={6} autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required />
             </Field>
-            <button className="primary">
-              <Plus size={18} />
-              创建家长
-            </button>
+            <div className="actions">
+              <button className="primary">
+                <Plus size={18} />
+                创建家长
+              </button>
+            </div>
           </form>
-          <div className="list">
+          <div className="list list-after-form">
             {users.map((user) => (
               <article className="row" key={user.id}>
                 <div>
@@ -273,17 +283,21 @@ export function AdminApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           <Settings />
           <h2>系统设置</h2>
         </div>
-        <form className="stack compact" onSubmit={(event) => { event.preventDefault(); void updateSettings(settings.timezoneOffsetMinutes); }}>
-          <Field label="重置时区">
-            <select value={settings.timezoneOffsetMinutes} onChange={(e) => setSettings({ ...settings, timezoneOffsetMinutes: Number(e.target.value) })}>
-              {timezoneOptions().map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
-          </Field>
-          <div className="field">
-            <span>当前设置</span>
-            <div className="readonly-value">{settings.timezoneLabel}</div>
+        <form className="stack" onSubmit={(event) => { event.preventDefault(); void updateSettings(settings.timezoneOffsetMinutes); }}>
+          <div className="grid two compact-fields">
+            <Field label="重置时区">
+              <select value={settings.timezoneOffsetMinutes} onChange={(e) => setSettings({ ...settings, timezoneOffsetMinutes: Number(e.target.value) })}>
+                {timezoneOptions().map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+            </Field>
+            <div className="field">
+              <span>当前设置</span>
+              <div className="readonly-value">{settings.timezoneLabel}</div>
+            </div>
           </div>
-          <button className="primary"><Settings size={18} />保存系统设置</button>
+          <div className="actions">
+            <button className="primary"><Settings size={18} />保存系统设置</button>
+          </div>
         </form>
       </section>
 

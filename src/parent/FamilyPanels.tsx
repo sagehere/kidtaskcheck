@@ -1,17 +1,22 @@
 import { useState } from "react";
-import { Printer, RotateCcw, Trash2, Users } from "lucide-react";
+import { Plus, Printer, RotateCcw, Trash2, Users } from "lucide-react";
 import { Child, FeedbackEvent, WarehouseItem } from "../types/api";
 import { Empty, Field, Toggle, formatTime, rewardDisplayTitle } from "../components/UI";
-import { FormPanel } from "./shared";
 
 export function CreateChild({ onCreate }: { onCreate: (data: any) => void }) {
   const [data, setData] = useState({ username: "", displayName: "", password: "" });
   return (
-    <FormPanel title="孩子账号" icon={<Users />} onSubmit={() => onCreate(data)}>
-      <Field label="账号"><input required value={data.username} onChange={(e) => setData({ ...data, username: e.target.value })} /></Field>
-      <Field label="姓名"><input required value={data.displayName} onChange={(e) => setData({ ...data, displayName: e.target.value })} /></Field>
-      <Field label="密码（至少 6 位）"><input type="password" minLength={6} autoComplete="new-password" required value={data.password} onChange={(e) => setData({ ...data, password: e.target.value })} /></Field>
-    </FormPanel>
+    <section className="panel">
+      <div className="panel-title"><Users /><h2>新增孩子账号</h2></div>
+      <form className="stack" onSubmit={(event) => { event.preventDefault(); onCreate(data); }}>
+        <Field label="账号"><input required value={data.username} onChange={(e) => setData({ ...data, username: e.target.value })} placeholder="孩子登录用户名" /></Field>
+        <Field label="姓名"><input required value={data.displayName} onChange={(e) => setData({ ...data, displayName: e.target.value })} placeholder="显示名称" /></Field>
+        <Field label="密码（至少 6 位）"><input type="password" minLength={6} autoComplete="new-password" required value={data.password} onChange={(e) => setData({ ...data, password: e.target.value })} placeholder="请设置至少 6 位密码" /></Field>
+        <div className="actions">
+          <button className="primary"><Plus size={18} />创建孩子</button>
+        </div>
+      </form>
+    </section>
   );
 }
 
@@ -42,7 +47,7 @@ export function ChildManager({
               <strong>{child.display_name}</strong>
               <span>{child.username} · {child.status === "active" ? "启用" : "停用"} · 昨日回顾：{child.daily_review_enabled === 0 ? "关闭" : "开启"}</span>
             </div>
-            <div className="actions">
+            <div className="actions wrap">
               <button className="secondary" onClick={() => onEdit(child)}>修改</button>
               <button className="secondary" onClick={() => onReport(child)}><Printer size={16} />报表</button>
               <button className="secondary" onClick={() => onFeedbackRecall(child)}><RotateCcw size={16} />撤回反馈</button>

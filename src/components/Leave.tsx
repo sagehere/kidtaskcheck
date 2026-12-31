@@ -75,8 +75,8 @@ export function Leave({ kids, refresh }: { kids: Child[]; refresh: () => Promise
   }
 
   return (
-    <form className="stack compact" onSubmit={submit}>
-      <fieldset className="stack compact" disabled={busy}>
+    <form className="stack" onSubmit={submit}>
+      <fieldset className="stack" disabled={busy}>
         <Field label="孩子">
           <select value={childId} onChange={(e) => { setChildId(e.target.value); setMessage(""); setError(""); }}>
             {kids.map((k) => <option key={k.id} value={k.id}>{k.display_name}</option>)}

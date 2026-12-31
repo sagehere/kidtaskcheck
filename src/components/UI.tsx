@@ -198,20 +198,22 @@ export function PrerequisiteEditor({ tasks, value, onChange }: { tasks: any[]; v
     onChange(next);
   }
   return (
-    <Field label="前置任务">
+    <Field group label="前置任务">
       <div className="prerequisite-list">
         {value.map((prereq, index) => (
           <div className="prerequisite-item" key={index}>
             <select value={prereq.taskId} onChange={(e) => updatePrerequisite(index, "taskId", e.target.value)}>
               {tasks.map((task) => <option key={task.id} value={task.id}>{task.title}</option>)}
             </select>
-            <input type="number" min="1" value={prereq.requiredCount} onChange={(e) => updatePrerequisite(index, "requiredCount", Number(e.target.value))} style={{ width: 60 }} />
+            <input type="number" min="1" value={prereq.requiredCount} onChange={(e) => updatePrerequisite(index, "requiredCount", Number(e.target.value))} />
             <span>次</span>
-            <button type="button" className="icon danger" onClick={() => removePrerequisite(index)}><Trash2 size={16} /></button>
+            <button type="button" className="icon danger" title="移除" onClick={() => removePrerequisite(index)}><Trash2 size={16} /></button>
           </div>
         ))}
       </div>
-      <button type="button" className="secondary" onClick={addPrerequisite}><Check size={14} />添加前置任务</button>
+      <div className="actions">
+        <button type="button" className="secondary" onClick={addPrerequisite}><Check size={14} />添加前置任务</button>
+      </div>
     </Field>
   );
 }

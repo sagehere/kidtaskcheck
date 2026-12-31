@@ -21,7 +21,7 @@ export function RejectButton({ disabled, onReject }: { disabled?: boolean; onRej
   return <>
     <button type="button" className="icon danger" title="驳回" aria-label="驳回" disabled={disabled}
       onClick={() => { setNote("请补上最后一步"); dialog.current?.showModal(); }}><Trash2 size={16} /></button>
-    <dialog ref={dialog} aria-label="驳回原因" style={{border:0,borderRadius:16,maxWidth:"min(440px, 94vw)"}} onClick={e => e.stopPropagation()}>
+    <dialog ref={dialog} className="reject-dialog" aria-label="驳回原因" onClick={e => e.stopPropagation()}>
       <form className="stack" method="dialog" onSubmit={e => {
         e.preventDefault();
         if (!note.trim()) return;
@@ -29,11 +29,11 @@ export function RejectButton({ disabled, onReject }: { disabled?: boolean; onRej
         onReject(note.trim());
       }}>
         <strong>选择或编辑给孩子的说明</strong>
-        <div className="actions">{["请补上最后一步", "请检查后再提交", "请和我一起完成"].map(text =>
+        <div className="actions wrap">{["请补上最后一步", "请检查后再提交", "请和我一起完成"].map(text =>
           <button type="button" className="secondary" key={text} onClick={() => setNote(text)}>{text}</button>)}</div>
-        <textarea aria-label="驳回原因" required value={note} onChange={e => setNote(e.target.value)} />
-        <div className="actions">
-          <button type="button" onClick={() => dialog.current?.close()}>取消</button>
+        <textarea aria-label="驳回原因" required rows={3} value={note} onChange={e => setNote(e.target.value)} />
+        <div className="actions wrap">
+          <button type="button" className="secondary" onClick={() => dialog.current?.close()}>取消</button>
           <button className="danger" disabled={disabled || !note.trim()}>确认驳回</button>
         </div>
       </form>

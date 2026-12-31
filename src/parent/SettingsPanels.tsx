@@ -122,7 +122,7 @@ export function DelegateManager({ delegates, onCreate, onUpdate, onDelete }: { d
     <section className="panel setting-group">
       <div className="panel-title"><Users /><h2>协同管理账号</h2></div>
       <form
-        className="stack compact"
+        className="stack"
         onSubmit={(event) => {
           event.preventDefault();
           onCreate({
@@ -150,16 +150,18 @@ export function DelegateManager({ delegates, onCreate, onUpdate, onDelete }: { d
             <input value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} type="password" minLength={6} required placeholder="请设置至少 6 位密码" autoComplete="new-password" />
           </Field>
         </div>
-        <button className="primary"><Plus size={18} />新增协同账号</button>
+        <div className="actions">
+          <button className="primary"><Plus size={18} />新增协同账号</button>
+        </div>
       </form>
-      <div className="list">
+      <div className="list list-after-form">
         {delegates.length ? delegates.map((delegate) => {
           const editing = editId === delegate.id;
           return (
             <article className="row delegate-row" key={delegate.id}>
               {editing ? (
                 <form
-                  className="stack compact delegate-edit"
+                  className="stack delegate-edit"
                   onSubmit={(event) => {
                     event.preventDefault();
                     onUpdate(delegate, {
@@ -186,7 +188,7 @@ export function DelegateManager({ delegates, onCreate, onUpdate, onDelete }: { d
                       <input value={edit.password} onChange={(e) => setEdit({ ...edit, password: e.target.value })} type="password" minLength={6} placeholder="留空不修改" autoComplete="new-password" />
                     </Field>
                   </div>
-                  <div className="actions">
+                  <div className="actions wrap">
                     <button className="primary"><Check size={18} />保存</button>
                     <button type="button" className="secondary" onClick={() => setEditId("")}>取消</button>
                   </div>
@@ -197,7 +199,7 @@ export function DelegateManager({ delegates, onCreate, onUpdate, onDelete }: { d
                     <strong>{delegate.display_name}</strong>
                     <span>{delegate.username} · {delegate.operator_label || delegate.display_name} · {delegate.status === "active" ? "启用" : "停用"}</span>
                   </div>
-                  <div className="actions">
+                  <div className="actions wrap">
                     <button
                       type="button"
                       className="secondary"
@@ -231,7 +233,7 @@ export function AiPreviewDialog({ title, text, cached, onClose }: { title: strin
         </div>
         <p className="ai-preview-text">{text}</p>
         {cached && <small className="muted">本次预览内容已同步更新为当前周期缓存。</small>}
-        <div className="inline-fields" style={{ marginTop: "1rem" }}>
+        <div className="actions" style={{ marginTop: "1rem" }}>
           <button type="button" className="primary" onClick={onClose}>关闭</button>
         </div>
       </section>
@@ -292,9 +294,9 @@ export function AiServicePanel({
         <Sparkles />
         <h2>AI 服务（文本寄语/评语 + 周/月报绘图）</h2>
       </div>
-      {queueStatus && <small role="status">{queueStatus}</small>}
+      {queueStatus && <small className="muted" role="status">{queueStatus}</small>}
       <form
-        className="stack compact"
+        className="stack"
         onSubmit={(event) => {
           event.preventDefault();
           void onSaveAiConfig();
@@ -302,50 +304,49 @@ export function AiServicePanel({
       >
         <div className="setting-section">
           <h3>全家 AI 隐私</h3>
-          <Field label="全家共用的 AI 昵称（留空使用孩子显示名）">
-            <input maxLength={32} value={draftAiConfig.nickname || ""} onChange={(e) => onUpdateAiDraft({ nickname: e.target.value })} />
-          </Field>
-          <label>
-            <input type="checkbox" checked={!!draftAiConfig.hideFreeText} onChange={(e) => onUpdateAiDraft({ hideFreeText: e.target.checked })} /> 隐藏自由文本，标题改用编号
-          </label>
-          <details>
+          <div className="ai-privacy-grid">
+            <Field label="全家共用的 AI 昵称（留空使用孩子显示名）">
+              <input maxLength={32} value={draftAiConfig.nickname || ""} onChange={(e) => onUpdateAiDraft({ nickname: e.target.value })} placeholder="例如：小星星" />
+            </Field>
+            <label className="toggle">
+              <input type="checkbox" checked={!!draftAiConfig.hideFreeText} onChange={(e) => onUpdateAiDraft({ hideFreeText: e.target.checked })} />
+              <span>隐藏自由文本，标题改用编号</span>
+            </label>
+          </div>
+          <details className="ai-privacy-details">
             <summary>查看发送清单与示例（当前草稿，不调用模型）</summary>
-            <p>称呼使用{draftAiConfig.nickname || "孩子显示名"}。保存后生效，已发出的请求无法撤回。隐藏自由文本后，任务、分类、奖励等名称使用编号，年龄、性别和统计值仍可能发送。</p>
-            {[
-              ["寄语", "年龄、性别、昨日任务与积分、奖惩统计、奖励、成就和活跃规则数量", draftAiConfig.prompt],
-              ["周报", "年龄和性别占位符、周期、审核、任务、分类、必做、积分与余额、奖惩、奖励、成就和上期对比", draftAiConfig.reportPrompt],
-              ["月报", "年龄和性别占位符、周期、审核、任务、分类、必做、积分与余额、奖惩、奖励、成就和上期对比", draftAiConfig.monthlyPrompt],
-              ["周/月报绘图", "周期与上期对比、审核、任务、分类、必做、奖惩、奖励、积分与余额、成就", draftAiConfig.imagePrompt]
-            ].map(([name, fields, prompt], i) => (
-              <article className="mini-card" key={name}>
-                <strong>{name} · {(i < 3 ? draftAiConfig.baseUrl : draftAiConfig.imageBaseUrl) || "地址未配置"}</strong>
-                <span>{fields}{!draftAiConfig.hideFreeText && ["", "、驳回说明", "、驳回说明", "、文字评语（可能先调用上述文本服务）"][i]}</span>
-                <small>自定义提示词 · {prompt || "未填写"}</small>
-              </article>
-            ))}
+            <p className="muted">称呼使用{draftAiConfig.nickname || "孩子显示名"}。保存后生效，已发出的请求无法撤回。隐藏自由文本后，任务、分类、奖励等名称使用编号，年龄、性别和统计值仍可能发送。</p>
+            <div className="ai-privacy-list">
+              {[
+                ["寄语", "年龄、性别、昨日任务与积分、奖惩统计、奖励、成就和活跃规则数量", draftAiConfig.prompt],
+                ["周报", "年龄和性别占位符、周期、审核、任务、分类、必做、积分与余额、奖惩、奖励、成就和上期对比", draftAiConfig.reportPrompt],
+                ["月报", "年龄和性别占位符、周期、审核、任务、分类、必做、积分与余额、奖惩、奖励、成就和上期对比", draftAiConfig.monthlyPrompt],
+                ["周/月报绘图", "周期与上期对比、审核、任务、分类、必做、奖惩、奖励、积分与余额、成就", draftAiConfig.imagePrompt]
+              ].map(([name, fields, prompt], i) => (
+                <article className="mini-card" key={name}>
+                  <strong>{name} · {(i < 3 ? draftAiConfig.baseUrl : draftAiConfig.imageBaseUrl) || "地址未配置"}</strong>
+                  <span>{fields}{!draftAiConfig.hideFreeText && ["", "、驳回说明", "、驳回说明", "、文字评语（可能先调用上述文本服务）"][i]}</span>
+                  <small>自定义提示词 · {prompt || "未填写"}</small>
+                </article>
+              ))}
+            </div>
           </details>
         </div>
 
         <div className="setting-section">
           <h3>寄语与周/月报评语（文本 AI）</h3>
-          <p className="muted">生成使用已保存配置，请先保存更改。</p>
-          <Field label="Base URL">
-            <input value={draftAiConfig.baseUrl} onChange={(e) => onUpdateAiDraft({ baseUrl: e.target.value })} placeholder="https://api.deepseek.com/v1" />
-          </Field>
-          <Field label="API Key">
-            <input value={draftAiApiKey} onChange={(e) => onUpdateAiApiKey(e.target.value)} type="password" placeholder={savedAiConfig.hasKey ? "已设置，留空则保留" : "请输入 API Key"} autoComplete="new-password" />
-          </Field>
-          <div className="inline-fields">
-            <button type="button" className="secondary" disabled={aiTesting || aiFetching || !draftAiConfig.baseUrl} onClick={() => onLoadAiModels(true)}>{aiTesting ? "测试中..." : "测试连接"}</button>
-            {aiTestResult && (
-              <span className={aiTestResult.ok ? "success-text" : "error-text"} style={{ fontSize: "0.9em" }}>
-                {aiTestResult.ok ? "✓ 模型列表访问成功" + (aiTestResult.models?.length ? `（${aiTestResult.models.length} 个模型）` : "（未返回可选模型，可手动输入）") : "✗ " + (aiTestResult.error || "失败")}
-              </span>
-            )}
+          <p className="muted">生成使用已保存配置，修改后请先点击底部“保存 AI 配置”。</p>
+          <div className="grid two compact-fields">
+            <Field label="Base URL">
+              <input value={draftAiConfig.baseUrl} onChange={(e) => onUpdateAiDraft({ baseUrl: e.target.value })} placeholder="https://api.openai.com/v1" />
+            </Field>
+            <Field label="API Key">
+              <input value={draftAiApiKey} onChange={(e) => onUpdateAiApiKey(e.target.value)} type="password" placeholder={savedAiConfig.hasKey ? "已设置，留空则保留" : "请输入 API Key"} autoComplete="new-password" />
+            </Field>
           </div>
           <Field group label="模型">
-            <div className="inline-fields">
-              <input aria-label="模型" value={draftAiConfig.model} onChange={(e) => onUpdateAiDraft({ model: e.target.value })} placeholder="输入或选择模型" style={{ flex: 1 }} />
+            <div className="ai-model-row">
+              <input aria-label="模型" value={draftAiConfig.model} onChange={(e) => onUpdateAiDraft({ model: e.target.value })} placeholder="手动输入或从右侧选择模型" />
               <select aria-label="已拉取模型" disabled={!aiModels.length} value={aiModels.includes(draftAiConfig.model) ? draftAiConfig.model : ""} onChange={(e) => onUpdateAiDraft({ model: e.target.value })}>
                 <option value="" disabled>{aiModels.length ? "选择已拉取模型" : "暂无可选模型，请拉取或手动输入"}</option>
                 {aiModels.map((model) => <option key={model} value={model}>{model}</option>)}
@@ -353,29 +354,36 @@ export function AiServicePanel({
               <button type="button" className="secondary" disabled={aiFetching || aiTesting || !draftAiConfig.baseUrl} onClick={() => onLoadAiModels()}>{aiFetching ? "获取中..." : "拉取模型"}</button>
             </div>
           </Field>
-          <Field label="寄语提示词"><textarea value={draftAiConfig.prompt} onChange={(e) => onUpdateAiDraft({ prompt: e.target.value })} rows={4} /></Field>
-          <Field label="周报评语提示词"><textarea value={draftAiConfig.reportPrompt || ""} onChange={(e) => onUpdateAiDraft({ reportPrompt: e.target.value })} rows={3} placeholder="留空使用默认提示词" /></Field>
-          <Field label="月报评语提示词"><textarea value={draftAiConfig.monthlyPrompt || ""} onChange={(e) => onUpdateAiDraft({ monthlyPrompt: e.target.value })} rows={3} placeholder="留空使用默认提示词" /></Field>
+          <div className="actions wrap" style={{ alignItems: "center" }}>
+            <button type="button" className="secondary" disabled={aiTesting || aiFetching || !draftAiConfig.baseUrl} onClick={() => onLoadAiModels(true)}>{aiTesting ? "测试中..." : "测试连接"}</button>
+            {aiTestResult && (
+              <span className={aiTestResult.ok ? "success-text" : "error-text"} style={{ fontSize: "0.9em" }}>
+                {aiTestResult.ok ? "✓ 模型列表访问成功" + (aiTestResult.models?.length ? `（${aiTestResult.models.length} 个模型）` : "（未返回可选模型，可手动输入）") : "✗ " + (aiTestResult.error || "失败")}
+              </span>
+            )}
+          </div>
+          <Field label="寄语提示词"><textarea value={draftAiConfig.prompt} onChange={(e) => onUpdateAiDraft({ prompt: e.target.value })} rows={3} /></Field>
+          <div className="grid two compact-fields">
+            <Field label="周报评语提示词"><textarea value={draftAiConfig.reportPrompt || ""} onChange={(e) => onUpdateAiDraft({ reportPrompt: e.target.value })} rows={3} placeholder="留空使用默认提示词" /></Field>
+            <Field label="月报评语提示词"><textarea value={draftAiConfig.monthlyPrompt || ""} onChange={(e) => onUpdateAiDraft({ monthlyPrompt: e.target.value })} rows={3} placeholder="留空使用默认提示词" /></Field>
+          </div>
         </div>
-
-        <hr className="ai-section-divider" />
 
         <div className="setting-section">
           <h3>周/月报卡通绘图</h3>
-          <Field label="绘图 Base URL">
-            <input value={draftAiConfig.imageBaseUrl || ""} onChange={(e) => onUpdateAiDraft({ imageBaseUrl: e.target.value })} placeholder="https://api.example.com/v1" />
-          </Field>
           <p className="muted">绘图使用独立密钥，留空保留旧值。</p>
-          <Field label="绘图 API Key">
-            <input value={draftImageApiKey} onChange={(e) => onUpdateImageApiKey(e.target.value)} type="password" placeholder={savedAiConfig.hasImageKey ? "已设置，留空则保留" : "请输入绘图 API Key"} autoComplete="new-password" />
-          </Field>
+          <div className="grid two compact-fields">
+            <Field label="绘图 Base URL">
+              <input value={draftAiConfig.imageBaseUrl || ""} onChange={(e) => onUpdateAiDraft({ imageBaseUrl: e.target.value })} placeholder="https://api.openai.com/v1" />
+            </Field>
+            <Field label="绘图 API Key">
+              <input value={draftImageApiKey} onChange={(e) => onUpdateImageApiKey(e.target.value)} type="password" placeholder={savedAiConfig.hasImageKey ? "已设置，留空则保留" : "请输入绘图 API Key"} autoComplete="new-password" />
+            </Field>
+          </div>
           <Field label="绘图模型">
             <input value={draftAiConfig.imageModel || "gpt-image-2"} onChange={(e) => onUpdateAiDraft({ imageModel: e.target.value })} placeholder="gpt-image-2" />
           </Field>
-          <Field label="周/月报绘图提示词">
-            <textarea value={draftAiConfig.imagePrompt || ""} onChange={(e) => onUpdateAiDraft({ imagePrompt: e.target.value })} rows={4} placeholder="绘制一张儿童绘本风格的成长报告卡片，画面温暖明亮，突出孩子的努力和成就。" />
-          </Field>
-          <div className="grid two compact-fields">
+          <div className="ai-image-params">
             <Field label="尺寸">
               <select value={draftAiConfig.imageSize || "1248x1760"} onChange={(e) => onUpdateAiDraft({ imageSize: e.target.value })}>
                 <option value="1248x1760">1248x1760</option>
@@ -398,8 +406,6 @@ export function AiServicePanel({
                 <option value="auto">auto</option>
               </select>
             </Field>
-          </div>
-          <div className="grid two compact-fields">
             <Field label="格式">
               <select value={draftAiConfig.imageFormat || "jpeg"} onChange={(e) => onUpdateAiDraft({ imageFormat: e.target.value })}>
                 <option value="jpeg">jpeg</option>
@@ -411,9 +417,12 @@ export function AiServicePanel({
               <input type="number" min="1" max="10" value={draftAiConfig.imageN || 1} onChange={(e) => onUpdateAiDraft({ imageN: Number(e.target.value) })} />
             </Field>
           </div>
+          <Field label="周/月报绘图提示词">
+            <textarea value={draftAiConfig.imagePrompt || ""} onChange={(e) => onUpdateAiDraft({ imagePrompt: e.target.value })} rows={3} placeholder="绘制一张儿童绘本风格的成长报告卡片，画面温暖明亮，突出孩子的努力和成就。" />
+          </Field>
         </div>
 
-        <div className="inline-fields">
+        <div className="actions wrap">
           <button className="primary"><Sparkles size={18} />保存 AI 配置</button>
           <button type="button" className="secondary" disabled={refreshing} onClick={() => void onRefreshAiText()}>
             {refreshing ? "正在提交..." : "立即刷新本期文本"}
@@ -422,16 +431,16 @@ export function AiServicePanel({
         </div>
       </form>
 
-      <div className="panel" style={{ marginTop: "0.75rem" }}>
+      <div className="setting-section">
         <h3>测试与即时生成</h3>
-        <div className="stack compact">
+        <div className="stack">
           <Field label="测试孩子">
             <select value={aiTestChildId} onChange={(event) => onSelectAiTestChild(event.target.value)} disabled={!aiTestChildren.length}>
               {!aiTestChildren.length && <option value="">请先为孩子启用 AI</option>}
               {aiTestChildren.map((child) => <option key={child.id} value={child.id}>{child.display_name}</option>)}
             </select>
           </Field>
-          <div className="inline-fields">
+          <div className="actions wrap">
             <button type="button" className="secondary" disabled={!aiTestChildId || !!aiPreviewing} onClick={() => onPreviewAiContent("greeting", "AI 寄语预览", aiTestChildId)}>
               {aiPreviewing === "greeting" ? "获取中..." : "测试 AI 寄语"}
             </button>

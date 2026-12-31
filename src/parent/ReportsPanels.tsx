@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Download, Printer, Sparkles } from "lucide-react";
+import { ChevronDown, Download, Printer, Sparkles } from "lucide-react";
 import { CartoonReportResponse, Child, ReportContentSettings } from "../types/api";
 import { Toggle } from "../components/UI";
 
@@ -82,7 +82,7 @@ export function ReportDialog({
           <button type="button" className="secondary" onClick={onClose}>关闭</button>
         </div>
         <p className="muted-text">{child.display_name} 的打印清单、日程表、周报和月报都从这里进入。</p>
-        <div className="report-actions">
+        <div className="report-actions stack" style={{ marginTop: 12 }}>
           <div className="report-action-row">
             <button className="primary" onClick={() => { onPrint(child); onClose(); }}>
               <Printer size={18} />打印清单
@@ -143,20 +143,35 @@ export function ReportContentSettingsPanel({ value, onSave }: { value: ReportCon
     setSaving("");
   }
   return (
-    <details className="create-disclosure">
-      <summary><Printer size={16} />报表内容设置</summary>
-      <section className="panel">
+    <details className="panel-disclosure">
+      <summary>
+        <Printer size={20} />
+        <span className="disclosure-head">
+          <span className="disclosure-title">报表内容设置</span>
+          <span className="disclosure-sub">自定义打印清单与周/月报展示章节</span>
+        </span>
+        <ChevronDown className="disclosure-chevron" size={20} />
+      </summary>
+      <div className="panel-disclosure-body">
         <p className="muted">标题、周期信息和周/月报核心摘要会始终保留。</p>
-        <div className="grid two">
+        <div className="grid two compact-fields">
           {groups.map((group) => (
-            <div className="stack compact" key={group.type}>
-              <strong>{group.title}</strong>
-              {group.sections.map((section) => <Toggle key={section.key} label={section.label} checked={checked(group.type, section.key)} onChange={(enabled) => change(group.type, section.key, enabled)} />)}
-              <button type="button" className="secondary" disabled={saving === group.type} onClick={() => void save(group.type)}>{saving === group.type ? "保存中..." : "保存" + group.title + "设置"}</button>
+            <div className="setting-section" key={group.type}>
+              <h3>{group.title}</h3>
+              <div className="grid two compact-fields">
+                {group.sections.map((section) => (
+                  <Toggle key={section.key} label={section.label} checked={checked(group.type, section.key)} onChange={(enabled) => change(group.type, section.key, enabled)} />
+                ))}
+              </div>
+              <div className="actions">
+                <button type="button" className="secondary" disabled={saving === group.type} onClick={() => void save(group.type)}>
+                  {saving === group.type ? "保存中..." : "保存" + group.title + "设置"}
+                </button>
+              </div>
             </div>
           ))}
         </div>
-      </section>
+      </div>
     </details>
   );
 }

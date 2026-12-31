@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Search, X } from "lucide-react";
 
 type EmojiCatalog = {
   categories: readonly string[];
@@ -38,7 +39,7 @@ export function EmojiSelect({ value, onChange }: { value: string; onChange: (val
   const [loading, setLoading] = useState(false);
   const [activeCategory, setActiveCategory] = useState(0);
   const [query, setQuery] = useState("");
-  const ref = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open || catalog) return;
@@ -57,11 +58,12 @@ export function EmojiSelect({ value, onChange }: { value: string; onChange: (val
   }, [open, catalog]);
 
   useEffect(() => {
-    function onClickOutside(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
     }
-    if (open) document.addEventListener("mousedown", onClickOutside);
-    return () => document.removeEventListener("mousedown", onClickOutside);
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
   }, [open]);
 
   const filtered = useMemo(() => {
@@ -77,62 +79,105 @@ export function EmojiSelect({ value, onChange }: { value: string; onChange: (val
       .slice(0, MAX_RENDERED_ITEMS);
   }, [catalog, activeCategory, query]);
 
-  return (
-    <div className="emoji-select" ref={ref}>
-      <button type="button" className="emoji-trigger" onClick={() => setOpen(!open)}>
-        <span className="emoji">{value || "⭐"}</span>
-      </button>
-      {open && (
-        <div className="emoji-picker">
-          <div className="emoji-picker-head">
-            <span>选择符号</span>
-            <button type="button" className="icon" onClick={() => setOpen(false)}><X size={16} /></button>
-          </div>
-          <div style={{ padding: "0.35rem 0.5rem" }}>
+  const currentEmoji = value || "⭐";
+
+  const modal = open ? (
+    <div
+      className="emoji-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="选择符号"
+      onClick={() => setOpen(false)}
+    >
+      <div className="emoji-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="emoji-modal-head">
+          <span className="emoji-current" aria-hidden="true">{currentEmoji}</span>
+          <label className="emoji-search">
+            <Search size={16} aria-hidden="true" />
             <input
-              type="search"
-              placeholder="搜索英文名或符号，如 star / book"
+              ref={searchRef}
+              type="text"
+              placeholder="搜索符号或英文名，如 star / book"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              style={{ width: "100%" }}
             />
-          </div>
-          {catalog && !query.trim() && (
-            <div className="tabs" style={{ padding: "0 0.5rem 0.35rem", flexWrap: "wrap", gap: "0.25rem" }}>
-              {catalog.categories.map((label, idx) => (
-                <button
-                  key={label}
-                  type="button"
-                  className={activeCategory === idx ? "active" : ""}
-                  style={{ fontSize: "0.78rem", padding: "0.2rem 0.45rem" }}
-                  onClick={() => setActiveCategory(idx)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="emoji-grid">
-            {loading ? (
-              <span className="empty">加载中...</span>
-            ) : filtered.length ? (
-              filtered.map(([emoji, name]) => (
-                <button
-                  key={emoji}
-                  type="button"
-                  className={emoji === value ? "active" : ""}
-                  onClick={() => { onChange(emoji); setOpen(false); }}
-                  title={name}
-                >
-                  {emoji}
-                </button>
-              ))
-            ) : (
-              <span className="empty">未找到匹配符号</span>
-            )}
-          </div>
+            {query ? (
+              <button
+                type="button"
+                className="emoji-search-clear"
+                aria-label="清空搜索"
+                onClick={() => { setQuery(""); searchRef.current?.focus(); }}
+              >
+                <X size={13} />
+              </button>
+            ) : <span />}
+          </label>
+          <button
+            type="button"
+            className="icon emoji-close"
+            aria-label="关闭符号选择器"
+            onClick={() => setOpen(false)}
+          >
+            <X size={18} />
+          </button>
         </div>
-      )}
+
+        {catalog && !query.trim() && (
+          <div className="emoji-cat-bar" role="tablist" aria-label="符号分类">
+            {catalog.categories.map((label, idx) => (
+              <button
+                key={label}
+                type="button"
+                role="tab"
+                aria-selected={activeCategory === idx}
+                className={activeCategory === idx ? "active" : ""}
+                onClick={() => setActiveCategory(idx)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="emoji-grid">
+          {loading ? (
+            <span className="empty">加载中...</span>
+          ) : filtered.length ? (
+            filtered.map(([emoji, name]) => (
+              <button
+                key={emoji}
+                type="button"
+                className={emoji === value ? "active" : ""}
+                onClick={() => {
+                  onChange(emoji);
+                  setOpen(false);
+                }}
+                title={name}
+              >
+                {emoji}
+              </button>
+            ))
+          ) : (
+            <span className="empty">未找到匹配符号</span>
+          )}
+        </div>
+      </div>
+    </div>
+  ) : null;
+
+  return (
+    <div className="emoji-select">
+      <button
+        type="button"
+        className="emoji-trigger"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+      >
+        <span aria-hidden="true">{currentEmoji}</span>
+        <span className="emoji-trigger-hint">更换</span>
+      </button>
+      {modal && (typeof document !== "undefined" ? createPortal(modal, document.body) : modal)}
     </div>
   );
 }

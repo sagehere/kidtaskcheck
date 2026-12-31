@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BadgeCheck, Check, ClipboardCheck, Gift, MessageSquare, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { BadgeCheck, Calendar, Check, ChevronDown, ClipboardCheck, Gift, MessageSquare, Plus, RotateCcw, SlidersHorizontal, Trash2 } from "lucide-react";
 import { Child, FeedbackTemplate, Task } from "../types/api";
 import { submissionDeadlineText } from "../lib/domain";
 import { Empty, Field, Tabs, formatPeriod, rewardDisplayTitle } from "../components/UI";
@@ -23,22 +23,26 @@ export function Starter({ kids, onSave }: { kids: Child[]; onSave: (data: Record
   const append = kids.length > 0;
   if (!token) {
     return (
-      <button
-        className="secondary"
-        onClick={() => {
-          setScene("放学后");
-          setNames(STARTER_SCENES["放学后"]);
-          setScores([3, 5, 8]);
-          setToken(Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, "0")).join(""));
-        }}
-      >
-        {append ? "追加起步模板" : "新家庭起步 · 放学后"}
-      </button>
+      <div className="starter-bar">
+        <button
+          className="secondary"
+          onClick={() => {
+            setScene("放学后");
+            setNames(STARTER_SCENES["放学后"]);
+            setScores([3, 5, 8]);
+            setToken(Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, "0")).join(""));
+          }}
+        >
+          <Plus size={16} />
+          {append ? "追加起步模板" : "新家庭起步 · 放学后"}
+        </button>
+      </div>
     );
   }
   return (
     <form
       className="panel stack"
+      style={{ marginTop: 16 }}
       onSubmit={async (e) => {
         e.preventDefault();
         if (busy) return;
@@ -54,21 +58,21 @@ export function Starter({ kids, onSave }: { kids: Child[]; onSave: (data: Record
       <fieldset className="stack" disabled={busy}>
         <legend>{append ? "为孩子追加规则" : "创建第一个孩子"}</legend>
         {append ? (
-          <label>
-            选择孩子
+          <Field label="选择孩子">
             <select name="childId">
               {kids.map((k) => <option key={k.id} value={k.id}>{k.display_name}</option>)}
             </select>
-          </label>
+          </Field>
         ) : (
-          Object.entries({ displayName: "孩子显示名", username: "登录账号", password: "登录密码（至少 6 位）" }).map(([key, label]) => (
-            <Field key={key} label={label}>
-              <input required name={key} maxLength={128} minLength={key === "password" ? 6 : undefined} type={key === "password" ? "password" : "text"} />
-            </Field>
-          ))
+          <div className="grid three compact-fields">
+            {Object.entries({ displayName: "孩子显示名", username: "登录账号", password: "登录密码（至少 6 位）" }).map(([key, label]) => (
+              <Field key={key} label={label}>
+                <input required name={key} maxLength={128} minLength={key === "password" ? 6 : undefined} type={key === "password" ? "password" : "text"} />
+              </Field>
+            ))}
+          </div>
         )}
-        <label>
-          选择场景
+        <Field label="选择场景">
           <select
             value={scene}
             onChange={(e) => {
@@ -80,7 +84,7 @@ export function Starter({ kids, onSave }: { kids: Child[]; onSave: (data: Record
           >
             {Object.keys(STARTER_SCENES).map((name) => <option key={name}>{name}</option>)}
           </select>
-        </label>
+        </Field>
         {names.map((name, i) => (
           <div className="form-grid" key={i}>
             <Field label={["每日任务一", "每日任务二", "奖励"][i]}>
@@ -97,7 +101,7 @@ export function Starter({ kids, onSave }: { kids: Child[]; onSave: (data: Record
           <span>{names[2]} · {scores[2]} 分{scores[2] > scores[0] + scores[1] ? "（一天所得不足）" : ""}</span>
           <small>新规则不开启扣分和任务集，保留现有配置。</small>
         </div>
-        <div className="actions">
+        <div className="actions wrap">
           <button type="button" className="secondary" onClick={() => setToken("")}>取消</button>
           <button className="primary">{append ? "确认追加" : "确认创建账号和规则"}</button>
         </div>
@@ -241,43 +245,47 @@ export function PraiseCriticismPanel({
   const templateId = visibleTemplates.some((item) => item.id === data.templateId) ? data.templateId : "";
   if (!children.length || !templates.length) {
     return (
-      <section className="panel">
+      <section className="panel" style={{ marginTop: 16 }}>
         <div className="panel-title"><MessageSquare /><h2>表扬与批评</h2></div>
         <Empty text={!children.length ? "先创建孩子账号后再操作" : "先在规则中创建表扬与批评条款"} />
       </section>
     );
   }
   return (
-    <section className="panel">
+    <section className="panel" style={{ marginTop: 16 }}>
       <div className="panel-title"><MessageSquare /><h2>表扬与批评</h2></div>
-      <form className="stack compact" onSubmit={(event) => { event.preventDefault(); if (templateId && visibleTemplates.some((item) => item.id === templateId)) onSubmit({ childId, templateId }); }}>
-        <Field label="孩子">
-          <select value={childId} onChange={(e) => setData({ ...data, childId: e.target.value })}>
-            {children.map((child) => <option key={child.id} value={child.id}>{child.display_name}</option>)}
-          </select>
-        </Field>
-        <div className="field">
-          <span>类型</span>
-          <Tabs
-            value={kind}
-            onChange={(value) => {
-              setKind(value as "praise" | "criticism");
-              setData({ ...data, templateId: "" });
-            }}
-            options={[
-              { value: "praise", label: "表扬" },
-              { value: "criticism", label: "批评" }
-            ]}
-          />
+      <form className="stack" onSubmit={(event) => { event.preventDefault(); if (templateId && visibleTemplates.some((item) => item.id === templateId)) onSubmit({ childId, templateId }); }}>
+        <div className="grid three compact-fields">
+          <Field label="孩子">
+            <select value={childId} onChange={(e) => setData({ ...data, childId: e.target.value })}>
+              {children.map((child) => <option key={child.id} value={child.id}>{child.display_name}</option>)}
+            </select>
+          </Field>
+          <div className="field">
+            <span>类型</span>
+            <Tabs
+              value={kind}
+              onChange={(value) => {
+                setKind(value as "praise" | "criticism");
+                setData({ ...data, templateId: "" });
+              }}
+              options={[
+                { value: "praise", label: "表扬" },
+                { value: "criticism", label: "批评" }
+              ]}
+            />
+          </div>
+          <Field label="条款">
+            <select value={templateId} onChange={(e) => setData({ ...data, templateId: e.target.value })} disabled={!visibleTemplates.length}>
+              <option value="">请选择{kind === "praise" ? "表扬" : "批评"}条款</option>
+              {visibleTemplates.map((item) => <option key={item.id} value={item.id}>{item.title} · {item.kind === "praise" ? "+" : "-"}{item.points}</option>)}
+            </select>
+          </Field>
         </div>
-        <Field label="条款">
-          <select value={templateId} onChange={(e) => setData({ ...data, templateId: e.target.value })} disabled={!visibleTemplates.length}>
-            <option value="">请选择{kind === "praise" ? "表扬" : "批评"}条款</option>
-            {visibleTemplates.map((item) => <option key={item.id} value={item.id}>{item.title} · {item.kind === "praise" ? "+" : "-"}{item.points}</option>)}
-          </select>
-        </Field>
         {!visibleTemplates.length && <Empty text={`暂无可用${kind === "praise" ? "表扬" : "批评"}条款`} />}
-        <button className="primary" disabled={!templateId}><Plus size={18} />记录</button>
+        <div className="actions">
+          <button className="primary" disabled={!templateId}><Plus size={18} />记录</button>
+        </div>
       </form>
     </section>
   );
@@ -303,10 +311,10 @@ export function RequiredPenaltyExemptionPanel({
   const exemptedTaskIds = new Set(exemptions.filter((item) => item.childId === childId).map((item) => item.taskId));
   const selectedExempted = taskId ? exemptedTaskIds.has(taskId) : false;
   return (
-    <section className="panel">
-      <div className="panel-title"><BadgeCheck /><h2>单任务必做免扣</h2></div>
+    <section className="setting-section">
+      <div className="panel-title compact-title"><BadgeCheck size={18} /><h3>单任务必做免扣</h3></div>
       {!children.length ? <Empty text="先创建孩子账号后再操作" /> : (
-        <form className="stack compact" onSubmit={(event) => { event.preventDefault(); if (childId && taskId && !selectedExempted) onSubmit({ childId, taskId }); }}>
+        <form className="stack" onSubmit={(event) => { event.preventDefault(); if (childId && taskId && !selectedExempted) onSubmit({ childId, taskId }); }}>
           <Field label="孩子">
             <select value={childId} onChange={(e) => setData({ childId: e.target.value, taskId: "" })}>
               {children.map((child) => <option key={child.id} value={child.id}>{child.display_name}</option>)}
@@ -319,14 +327,16 @@ export function RequiredPenaltyExemptionPanel({
             </select>
           </Field>
           {!requiredTasks.length && <Empty text="该孩子暂无可豁免的必做任务" />}
-          {selectedExempted && <span className="exempted-tag">已豁免</span>}
-          {selectedExempted ? (
-            <button type="button" className="secondary" disabled={!taskId} onClick={() => onRevoke({ childId, taskId, periodKey: exemptions.find((e) => e.childId === childId && e.taskId === taskId)?.periodKey })}>
-              <RotateCcw size={18} />撤销豁免
-            </button>
-          ) : (
-            <button className="secondary" disabled={!taskId}><BadgeCheck size={18} />豁免本周期</button>
-          )}
+          <div className="actions wrap" style={{ alignItems: "center" }}>
+            {selectedExempted && <span className="exempted-tag">已豁免</span>}
+            {selectedExempted ? (
+              <button type="button" className="secondary" disabled={!taskId} onClick={() => onRevoke({ childId, taskId, periodKey: exemptions.find((e) => e.childId === childId && e.taskId === taskId)?.periodKey })}>
+                <RotateCcw size={18} />撤销豁免
+              </button>
+            ) : (
+              <button className="secondary" disabled={!taskId}><BadgeCheck size={18} />豁免本周期</button>
+            )}
+          </div>
         </form>
       )}
     </section>
@@ -353,10 +363,10 @@ export function SubmissionDeadlineExemptionPanel({
   const exemptedTaskIds = new Set(exemptions.filter((item) => item.childId === childId).map((item) => item.taskId));
   const selectedExempted = taskId ? exemptedTaskIds.has(taskId) : false;
   return (
-    <section className="panel">
-      <div className="panel-title"><BadgeCheck /><h2>单任务截止放宽</h2></div>
+    <section className="setting-section">
+      <div className="panel-title compact-title"><BadgeCheck size={18} /><h3>单任务截止放宽</h3></div>
       {!children.length ? <Empty text="先创建孩子账号后再操作" /> : (
-        <form className="stack compact" onSubmit={(event) => { event.preventDefault(); if (childId && taskId && !selectedExempted) onSubmit({ childId, taskId }); }}>
+        <form className="stack" onSubmit={(event) => { event.preventDefault(); if (childId && taskId && !selectedExempted) onSubmit({ childId, taskId }); }}>
           <Field label="孩子">
             <select value={childId} onChange={(e) => setData({ childId: e.target.value, taskId: "" })}>
               {children.map((child) => <option key={child.id} value={child.id}>{child.display_name}</option>)}
@@ -369,14 +379,16 @@ export function SubmissionDeadlineExemptionPanel({
             </select>
           </Field>
           {!deadlineTasks.length && <Empty text="该孩子暂无设置提交截止时间的任务" />}
-          {selectedExempted && <span className="exempted-tag">截止已解除</span>}
-          {selectedExempted ? (
-            <button type="button" className="secondary" disabled={!taskId} onClick={() => onRevoke({ childId, taskId })}>
-              <RotateCcw size={18} />撤销解除
-            </button>
-          ) : (
-            <button className="secondary" disabled={!taskId}><BadgeCheck size={18} />解除本周期截止</button>
-          )}
+          <div className="actions wrap" style={{ alignItems: "center" }}>
+            {selectedExempted && <span className="exempted-tag">截止已解除</span>}
+            {selectedExempted ? (
+              <button type="button" className="secondary" disabled={!taskId} onClick={() => onRevoke({ childId, taskId })}>
+                <RotateCcw size={18} />撤销解除
+              </button>
+            ) : (
+              <button className="secondary" disabled={!taskId}><BadgeCheck size={18} />解除本周期截止</button>
+            )}
+          </div>
         </form>
       )}
     </section>
@@ -406,14 +418,21 @@ export function TodayAdjustmentsPanel({
 }) {
   if (!children.length) return null;
   return (
-    <details className="panel create-disclosure">
-      <summary>今日临时调整（请假 / 单任务放宽）</summary>
-      <div className="stack" style={{ marginTop: "0.75rem" }}>
-        <section className="panel">
-          <div className="panel-title"><BadgeCheck /><h2>孩子请假与撤销</h2></div>
+    <details className="panel-disclosure">
+      <summary>
+        <SlidersHorizontal size={20} />
+        <span className="disclosure-head">
+          <span className="disclosure-title">今日临时调整</span>
+          <span className="disclosure-sub">请假 / 单任务必做免扣 / 截止放宽</span>
+        </span>
+        <ChevronDown className="disclosure-chevron" size={20} />
+      </summary>
+      <div className="panel-disclosure-body">
+        <section className="setting-section">
+          <div className="panel-title compact-title"><Calendar size={18} /><h3>孩子请假与撤销</h3></div>
           <Leave kids={children} refresh={onRefresh} />
         </section>
-        <div className="grid two">
+        <div className="grid two compact-fields">
           <RequiredPenaltyExemptionPanel
             children={children}
             tasks={tasks}

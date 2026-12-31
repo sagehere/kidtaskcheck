@@ -176,7 +176,7 @@ function TaskSetForm({ item, tasks, children, onSave, onCancel }: { item?: TaskS
       </div>
       <small className="muted">子任务审核通过即刻获得任务本身积分；同一周期内全部子任务达成后自动发放额外奖励积分（每周期最多一次）。</small>
       <Field group label="子任务（至少一项）">
-        <div className="stack compact task-set-member-list">
+        <div className="stack task-set-member-list">
           {selectable.map((task) => (
             <label className="toggle" key={task.id}>
               <input type="checkbox" checked={data.taskIds.includes(task.id)} onChange={() => toggleTask(task.id)} />
@@ -188,7 +188,7 @@ function TaskSetForm({ item, tasks, children, onSave, onCancel }: { item?: TaskS
       <small>共同适用：{eligible.length ? eligible.map((child) => child.display_name).join("、") : "暂无"}</small>
       <Field label="符号"><EmojiSelect value={data.iconValue} onChange={(iconValue) => setData({ ...data, iconValue })} /></Field>
       <Toggle label="启用任务集" checked={data.isActive} onChange={(isActive) => setData({ ...data, isActive })} />
-      <div className="actions">
+      <div className="actions wrap">
         <button className="primary">保存任务集</button>
         {onCancel && <button type="button" className="secondary" onClick={onCancel}>取消</button>}
       </div>
@@ -201,7 +201,7 @@ export function TaskSetsPanel({ taskSets, tasks, children, onCreate, onUpdate, o
   return (
     <section className="panel">
       <div className="panel-title"><Users /><h2>任务集</h2></div>
-      <details className="create-disclosure"><summary>新增任务集</summary><TaskSetForm tasks={tasks} children={children} onSave={onCreate} /></details>
+      <details className="create-disclosure"><summary><Plus size={16} />新增任务集</summary><TaskSetForm tasks={tasks} children={children} onSave={onCreate} /></details>
       <div className="list config-list scroll-list">
         {taskSets.length ? taskSets.map((set) => {
           const wt = set.windowType || set.window_type;
@@ -222,7 +222,7 @@ export function TaskSetsPanel({ taskSets, tasks, children, onCreate, onUpdate, o
                   </small>
                 </div>
               </div>
-              <div className="actions">
+              <div className="actions wrap">
                 <button className="secondary" onClick={() => setEditing(set)}><Edit3 size={16} />编辑</button>
                 <button className="icon danger" title="解散" onClick={() => onDelete(set)}><Trash2 size={18} /></button>
               </div>

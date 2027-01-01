@@ -83,7 +83,7 @@ const REMEMBER_SESSION_RENEW_AFTER_MS = 30 * 86400000;
 
 export const json = (data, init) => new Response(JSON.stringify(data), {
     ...init,
-    headers: { ...BASE_SECURITY_HEADERS, "content-type": "application/json; charset=utf-8", ...(init?.headers || {}) }
+    headers: { ...BASE_SECURITY_HEADERS, "cache-control": "no-store", "content-type": "application/json; charset=utf-8", ...(init?.headers || {}) }
 });
 export const ok = (data) => json({ data });
 export const fail = (code, message, status = 400) => json({ error: { code, message } }, { status });
@@ -242,14 +242,22 @@ export async function body(request) {
     }
 }
 
-export function cookie(request, name) {
+export function cookies(request, name) {
     const header = request.headers.get("cookie") || "";
+    const values = [];
     for (const part of header.split(";")) {
         const idx = part.indexOf("=");
         if (idx < 0) continue;
-        if (part.slice(0, idx).trim() === name) return part.slice(idx + 1).trim();
+        if (part.slice(0, idx).trim() === name) {
+            const val = part.slice(idx + 1).trim();
+            if (val && !values.includes(val)) values.push(val);
+        }
     }
-    return undefined;
+    return values;
+}
+
+export function cookie(request, name) {
+    return cookies(request, name)[0];
 }
 
 export async function tableColumns(env, table) {
@@ -1050,7 +1058,17 @@ rewards_requested=activity_archives.rewards_requested+excluded.rewards_requested
 
 export async function hardDeleteSoftDeleted(env, cutoffIso, at = nowIso()) {
     await ensureRequiredSettlementProgress(env);
-    const expiredSessions = await env.DB.prepare("DELETE FROM sessions WHERE expires_at<?").bind(at).run();
+    await ensureTaskSetSchema(env);
+    const expiredSessions = await env.DB.prepare("DELETE FROM sessions WHERE datetime(expires_at)<datetime(?)").bind(at).run();
+    const hasTaskHelp = await tableExists(env, "task_help");
+    const hasSubReq = await tableExists(env, "submission_requests");
+    const hasDeadlineExempt = await tableExists(env, "task_submission_deadline_exemptions");
+    const extraTaskChecks = [
+        "  AND NOT EXISTS (SELECT 1 FROM task_set_members WHERE task_id=tasks.id)",
+        ...(hasTaskHelp ? ["  AND NOT EXISTS (SELECT 1 FROM task_help WHERE task_id=tasks.id)"] : []),
+        ...(hasSubReq ? ["  AND NOT EXISTS (SELECT 1 FROM submission_requests WHERE task_id=tasks.id)"] : []),
+        ...(hasDeadlineExempt ? ["  AND NOT EXISTS (SELECT 1 FROM task_submission_deadline_exemptions WHERE task_id=tasks.id)"] : [])
+    ].join("\n");
     const taskCandidateSql = `SELECT id FROM tasks
 WHERE deleted_at IS NOT NULL AND deleted_at<?
   AND NOT EXISTS (SELECT 1 FROM task_submissions WHERE task_id=tasks.id)
@@ -1058,7 +1076,8 @@ WHERE deleted_at IS NOT NULL AND deleted_at<?
   AND NOT EXISTS (SELECT 1 FROM achievements WHERE target_task_id=tasks.id)
   AND NOT EXISTS (SELECT 1 FROM task_required_penalties WHERE task_id=tasks.id)
   AND NOT EXISTS (SELECT 1 FROM task_required_settlement_progress WHERE task_id=tasks.id)
-  AND NOT EXISTS (SELECT 1 FROM child_schedule_items WHERE task_id=tasks.id)`;
+  AND NOT EXISTS (SELECT 1 FROM child_schedule_items WHERE task_id=tasks.id)
+${extraTaskChecks}`;
     const taskAssignees = await env.DB.prepare(`DELETE FROM task_assignees WHERE task_id IN (${taskCandidateSql})`).bind(cutoffIso).run();
     const tasks = await env.DB.prepare(`DELETE FROM tasks WHERE id IN (${taskCandidateSql})`).bind(cutoffIso).run();
     const rewardCandidateSql = `SELECT id FROM rewards
@@ -1335,16 +1354,28 @@ VALUES (?,?,?,?,'task_required_penalty',?,?,'跨周期审核通过，退回必�
     }
 }
 
-export async function actorFromRequest(request, env) {
-    const token = cookie(request, "session");
-    if (!token) return null;
-    const hashed = hashSessionToken(token);
-    const session = await env.DB.prepare("SELECT * FROM sessions WHERE token IN (?, ?) AND expires_at > ?")
-        .bind(hashed, token, nowIso()).first();
-    if (!session) return null;
-    if (session.token === token) {
-        await env.DB.prepare("UPDATE sessions SET token=? WHERE token=?").bind(hashed, token).run();
+export async function findActiveSession(env, request) {
+    const tokens = cookies(request, "session");
+    if (!tokens.length) return null;
+    const now = nowIso();
+    for (const token of tokens) {
+        const hashed = hashSessionToken(token);
+        const session = await env.DB.prepare("SELECT * FROM sessions WHERE token IN (?, ?) AND datetime(expires_at) > datetime(?)")
+            .bind(hashed, token, now).first();
+        if (!session) continue;
+        if (session.token === token) {
+            await env.DB.prepare("UPDATE sessions SET token=? WHERE token=?").bind(hashed, token).run();
+            session.token = hashed;
+        }
+        return { token, session };
     }
+    return null;
+}
+
+export async function actorFromRequest(request, env) {
+    const active = await findActiveSession(env, request);
+    if (!active) return null;
+    const { session } = active;
     if (session.actor_type === "child") {
         const child = await env.DB.prepare("SELECT c.id, c.parent_id, c.username, c.display_name FROM children c JOIN users p ON p.id=c.parent_id WHERE c.id=? AND c.status='active' AND c.deleted_at IS NULL AND p.status='active' AND p.deleted_at IS NULL")
             .bind(session.actor_id).first();
@@ -2091,10 +2122,16 @@ export async function withLedgerSources(env, rows, offset) {
 
 export function sessionCookie(value, env, request, maxAgeDays = SESSION_DAYS) {
     const rawForwarded = String(request?.headers?.get("x-forwarded-proto") || "").split(",")[0].trim().toLowerCase();
-    const proto = (rawForwarded === "https" || rawForwarded === "http")
+    let proto = (rawForwarded === "https" || rawForwarded === "http")
         ? rawForwarded
         : (request?.url ? new URL(request.url).protocol.replace(":", "") : "")
             || (env.APP_URL ? new URL(env.APP_URL).protocol.replace(":", "") : "http");
+    const browserSource = request?.headers?.get("origin") || request?.headers?.get("referer") || "";
+    if (proto === "https" && browserSource) {
+        try {
+            if (new URL(browserSource).protocol === "http:") proto = "http";
+        } catch {}
+    }
     const secure = proto === "https" ? "; Secure" : "";
     return `session=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeDays * 86400}${secure}`;
 }

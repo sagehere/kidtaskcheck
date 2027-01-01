@@ -28,8 +28,8 @@
 - 主要调用链：`App Login.submit` -> `api("/auth/login")` -> `handleApiRequest` -> `handleAuthRoutes`; `App.loadMe` -> `/auth/me`; `Shell.logout` -> `/auth/logout`
 - 相关状态：`sessions`（`token` 存 SHA-256 哈希）、`login_attempts`、`users.status`、`users.role`
 - 相关接口：`POST /api/auth/login`、`GET /api/auth/me`、`POST /api/auth/logout`
-- 修改注意事项：密码最低 6 位，验证使用恒定时间比对；修改/重置密码吊销该用户所有旧会话；登录限流仅在 `TRUST_PROXY=true` 时信任 `X-Forwarded-For` 等代理头，否则固定读取 `req.socket.remoteAddress`；`login_attempts` 在 0049 迁移重建主键防同毫秒冲突；会话默认 180 天，支持“记住我”长期滚动会话；生产模式拒绝默认弱密码。
-- 最近更新时间：2026-12-30
+- 修改注意事项：密码最低 6 位，验证使用恒定时间比对；修改/重置密码吊销该用户所有旧会话；登录限流仅在 `TRUST_PROXY=true` 时信任 `X-Forwarded-For` 等代理头，否则固定读取 `req.socket.remoteAddress`；`login_attempts` 在 0049 迁移重建主键防同毫秒冲突；会话默认 180 天，支持“记住我”长期滚动会话；生产模式拒绝默认弱密码；所有 JSON API 强制 `Cache-Control: no-store`，`findActiveSession` 兼容多同名 `session` Cookie 并以 `datetime(expires_at)` 比较；前端区分连接异常与未登录并在登录后即时校验会话 Cookie。
+- 最近更新时间：2027-01-01
 
 ## 2. 管理员后台
 

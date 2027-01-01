@@ -14,7 +14,7 @@ async function route(request, env, ctx) {
     const url = new URL(request.url);
     const path = `/${(url.pathname.replace(/^\/api\/?/, "") || "").replace(/^\/|\/$/g, "")}`;
     const method = request.method;
-    const actor = await actorFromRequest(request, env);
+    const actor = path === "/auth/login" && method === "POST" ? null : await actorFromRequest(request, env);
 
     const result =
         (await handleAuthRoutes(path, method, request, env, actor)) ||

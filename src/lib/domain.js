@@ -209,6 +209,13 @@ export function reportWindowRange(period, input, timezoneOffsetMinutes = DEFAULT
     const year = date.getUTCFullYear();
     const month = date.getUTCMonth();
     const day = date.getUTCDate();
+    if (period === "daily") {
+        return {
+            start: utcFromZonedParts(year, month, day, timezoneOffsetMinutes).toISOString(),
+            end: utcFromZonedParts(year, month, day + 1, timezoneOffsetMinutes).toISOString(),
+            label: `${year}-${pad(month + 1)}-${pad(day)}`
+        };
+    }
     if (period === "monthly") {
         return {
             start: utcFromZonedParts(year, month, 1, timezoneOffsetMinutes).toISOString(),

@@ -1,3 +1,14 @@
+# 2027-01-01
+
+- 类型：故障排查与稳定性修复
+- 任务：排查部署更新后跨天访问出现儿童端异常、家长自动退出登录且重新登录回跳登录页的问题，并对认证会话、缓存、跨天维护与每日任务集边界进行全面修复与加固。
+- 修改文件：`server/api/utils.js`、`server/api/routes/auth.js`、`server/api/router.mjs`、`server/sqlite-db.mjs`、`src/lib/domain.ts`、`src/lib/domain.js`、`src/api/client.ts`、`src/App.tsx`、`tests/security-hardening.test.ts`、`docs/ai/FEATURE_INDEX.md`。
+- 行为摘要：
+  - API 响应默认加 `Cache-Control: no-store`，前端 `api()` 强制 `credentials: "same-origin"`、`cache: "no-store"` 并校验 JSON 响应结构，防止反向代理/浏览器缓存 `/api/auth/me` 空结果或非 JSON 200 响应导致登录回跳死循环。
+  - 新增 `cookies()` 与 `findActiveSession()`：兼容请求头中存在多个同名 `session` Cookie（防止旧/冲突 Cookie 遮蔽新登录会话）；统一用 `datetime(expires_at)` 做格式无关的过期比较与清理；`POST /api/auth/login` 跳过旧会话解析；`sessionCookie()` 在浏览器 `Origin`/`Referer` 为 `http:` 时不下发 `Secure` 属性。
+  - 修复 `reportWindowRange("daily", ...)` 原先落入周窗的跨天缺陷，确保每日任务集跨天零点准确重置；补全 `hardDeleteSoftDeleted` 对 `task_set_members`、`task_help`、`submission_requests`、`task_submission_deadline_exemptions` 的外键引用检查，避免跨天维护任务外键报错；`SqliteDatabase` 在 `prepare()` 遇到 DDL 时同步清空语句缓存并对 `ROLLBACK` 做容错。
+  - 前端 `App.tsx` 区分“未登录”与“服务端/网络异常”（后者展示重试页而非静默退回登录页），并在 `POST /auth/login` 后立即校验 `GET /auth/me`，若 Cookie 未生效则直接提示排查方向。
+
 # 2026-12-30
 
 - 类型：架构加固、性能工程优化与业务深度精简

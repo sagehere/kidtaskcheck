@@ -13,12 +13,14 @@ import {
   validatePasswordStrength,
   verifyPassword
 } from "../server/api/lib/security.js";
-import { ensureAdmin, id, validateNonGetRequest } from "../server/api/utils.js";
+import { ensureAdmin, hardDeleteSoftDeleted, id, sessionCookie, validateNonGetRequest } from "../server/api/utils.js";
 import { handleAuthRoutes } from "../server/api/routes/auth.js";
 import { handleChildRoutes } from "../server/api/routes/child.js";
 import { handleParentRoutes } from "../server/api/routes/parent.js";
 import { handleApiRequest } from "../server/api/router.mjs";
 import { getParentAiServiceConfig } from "../server/api/ai/cache.js";
+import { schedulerTick } from "../server/scheduler-tick.mjs";
+import { reportWindowRange } from "../src/lib/domain";
 
 function req(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
   return new Request(`http://localhost/api${path}`, {
@@ -269,5 +271,86 @@ describe("Security Hardening", () => {
       expect(res.status).toBe(403);
       expect((await res.json()).error.message).toBe("请求来源格式不正确");
     }
+  });
+
+  it("handles duplicate session cookies, no-store API headers, HTTP-origin Secure guard, and cross-day maintenance without dropping valid sessions", async () => {
+    const loginRes = await handleApiRequest(
+      req("POST", "/auth/login", { username: "sec-parent", password: "secret123", rememberMe: true }),
+      env,
+      {}
+    );
+    expect(loginRes.status).toBe(200);
+    expect(loginRes.headers.get("cache-control")).toBe("no-store");
+    const validToken = (loginRes.headers.get("set-cookie") || "").match(/session=([^;]+)/)?.[1] || "";
+    expect(validToken.length).toBeGreaterThan(20);
+
+    // Duplicate session cookies (stale/colliding cookie first, valid cookie second) must still resolve actor
+    const dupMeRes = await handleApiRequest(
+      req("GET", "/auth/me", undefined, { cookie: `session=stale-other-cookie; session=${validToken}` }),
+      env,
+      {}
+    );
+    expect(dupMeRes.status).toBe(200);
+    expect(dupMeRes.headers.get("cache-control")).toBe("no-store");
+    expect((await dupMeRes.json()).data?.username).toBe("sec-parent");
+
+    // SQLite space-formatted expires_at in the future must NOT be purged by maintenance
+    const sqliteFutureTok = "sqlite-format-session-token";
+    const futureDate = new Date(Date.now() + 86400000 * 10);
+    const sqliteTimestamp = futureDate.toISOString().slice(0, 19).replace("T", " ");
+    env.DB.prepare("INSERT INTO sessions (token, actor_type, actor_id, expires_at) VALUES (?, 'child', ?, ?)")
+      .bind(hashSessionToken(sqliteFutureTok), childId, sqliteTimestamp)
+      .run();
+
+    // Soft-deleted task still referenced by task_set_members must not fail maintenance hard-delete
+    const cat = env.DB.prepare("SELECT id FROM task_categories LIMIT 1").first() as any;
+    const oldTaskId = id();
+    const oldSetId = id();
+    const oldDate = new Date(Date.now() - 400 * 86400000).toISOString();
+    env.DB.prepare("INSERT INTO tasks (id, parent_id, category_id, title, period, point_type, points, is_active, deleted_at) VALUES (?, ?, ?, 'Old', 'daily', 'earn', 5, 0, ?)")
+      .bind(oldTaskId, parentId, cat.id, oldDate)
+      .run();
+    env.DB.prepare("INSERT INTO task_sets (id, parent_id, title, is_active) VALUES (?, ?, 'OldSet', 0)")
+      .bind(oldSetId, parentId)
+      .run();
+    env.DB.prepare("INSERT INTO task_set_members (task_set_id, task_id, sort_order) VALUES (?, ?, 0)")
+      .bind(oldSetId, oldTaskId)
+      .run();
+
+    const deleted = await hardDeleteSoftDeleted(env, new Date(Date.now() - 365 * 86400000).toISOString(), new Date().toISOString());
+    expect(deleted.expiredSessions).toBe(0);
+
+    // Cross-day schedulerTick preserves both parent and child sessions and child dashboard stays 200
+    const tomorrow = new Date(Date.now() + 86400000);
+    await schedulerTick(env, tomorrow);
+    const childMeRes = await handleApiRequest(
+      req("GET", "/auth/me", undefined, { cookie: `session=${sqliteFutureTok}` }),
+      env,
+      {}
+    );
+    expect(childMeRes.status).toBe(200);
+    expect((await childMeRes.json()).data?.role).toBe("child");
+
+    const childDashRes = await handleApiRequest(
+      req("GET", "/dashboard/child?dailyReviewEntry=1", undefined, { cookie: `session=${sqliteFutureTok}` }),
+      env,
+      {}
+    );
+    expect(childDashRes.status).toBe(200);
+
+    // HTTP browser origin must never get a Secure cookie even if an intermediate proxy sends x-forwarded-proto: https
+    const mismatchedHttpReq = new Request("http://192.168.1.10:3000/api/auth/login", {
+      method: "POST",
+      headers: { origin: "http://192.168.1.10:3000", "x-forwarded-proto": "https" }
+    });
+    expect(sessionCookie("tok", {}, mismatchedHttpReq)).not.toContain("Secure");
+
+    // Daily reportWindowRange must return a 24h day range, not a 7-day weekly range
+    const dailyRange = reportWindowRange("daily", "2027-01-01T02:00:00.000Z", 480);
+    expect(dailyRange).toEqual({
+      start: "2026-12-31T16:00:00.000Z",
+      end: "2027-01-01T16:00:00.000Z",
+      label: "2027-01-01"
+    });
   });
 });

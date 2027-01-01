@@ -25,6 +25,8 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   let response: Response;
   try {
     response = await fetch(`/api${path}`, {
+      credentials: "same-origin",
+      cache: "no-store",
       ...options,
       signal: buildSignal(options.signal),
       headers: { ...headers, ...((options.headers as Record<string, string>) || {}) }
@@ -35,11 +37,19 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     }
     throw err;
   }
-  const payload = (await response.json().catch(() => ({}))) as ApiEnvelope<T>;
+  let payload: ApiEnvelope<T> | null = null;
+  try {
+    payload = (await response.json()) as ApiEnvelope<T>;
+  } catch {
+    payload = null;
+  }
   if (response.status === 401 && path !== "/auth/login") {
     window.dispatchEvent(new CustomEvent("app:unauthorized"));
     throw new Error("登录已过期");
   }
-  if (!response.ok) throw new Error(payload.error?.message || "请求失败");
+  if (!response.ok) throw new Error(payload?.error?.message || `请求失败（HTTP ${response.status}）`);
+  if (!payload || typeof payload !== "object" || !("data" in payload)) {
+    throw new Error("服务器返回了无效响应，请检查服务或反向代理配置");
+  }
   return payload.data as T;
 }

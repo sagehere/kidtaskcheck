@@ -44,20 +44,30 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, { hasError: bo
   }
 }
 
-function Login({ onDone }: { onDone: () => void }) {
+function Login({ onDone }: { onDone: (nextMe?: Me) => Promise<void> | void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [rememberMe, setRememberMe] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (submitting) return;
     setError("");
+    setSubmitting(true);
     try {
       await api("/auth/login", { method: "POST", body: JSON.stringify({ username, password, rememberMe }) });
-      onDone();
+      const verified = await api<Me>("/auth/me");
+      if (!verified) {
+        setError("账号密码已验证，但浏览器未保留登录会话（Cookie）。请检查浏览器 Cookie 限制，或确认反向代理正确透传了 Set-Cookie 与协议头。");
+        return;
+      }
+      await onDone(verified);
     } catch (err) {
       setError(err instanceof Error ? err.message : "登录失败");
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -84,9 +94,9 @@ function Login({ onDone }: { onDone: () => void }) {
         </label>
         <small className="muted">不勾选时保持登录 180 天；勾选后约 10 年，并在访问时自动续期。共享设备请主动退出。</small>
         {error && <div className="error">{error}</div>}
-        <button className="primary" type="submit">
+        <button className="primary" type="submit" disabled={submitting}>
           <Shield size={18} />
-          进入系统
+          {submitting ? "登录中..." : "进入系统"}
         </button>
       </form>
     </main>
@@ -104,23 +114,49 @@ function AppShell({ children }: { children: ReactNode }) {
 function App() {
   const [me, setMe] = useState<Me>(null);
   const [loading, setLoading] = useState(true);
-  async function loadMe() {
+  const [loadError, setLoadError] = useState("");
+  async function loadMe(nextMe?: Me) {
+    if (nextMe) {
+      setMe(nextMe);
+      setLoadError("");
+      setLoading(false);
+      return;
+    }
     setLoading(true);
+    setLoadError("");
     try {
       setMe(await api<Me>("/auth/me"));
-    } catch {
-      setMe(null);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "无法连接到服务器");
     } finally {
       setLoading(false);
     }
   }
   useEffect(() => {
     void loadMe();
-    function onUnauthorized() { setMe(null); }
+    function onUnauthorized() {
+      setLoadError("");
+      setMe(null);
+    }
     window.addEventListener("app:unauthorized", onUnauthorized);
     return () => window.removeEventListener("app:unauthorized", onUnauthorized);
   }, []);
   if (loading) return <div className="loading">加载中...</div>;
+  if (loadError && !me) {
+    return (
+      <main className="login-shell">
+        <section className="panel" style={{ maxWidth: 420, margin: "4rem auto", textAlign: "center" }}>
+          <h2>暂时无法连接到服务器</h2>
+          <p className="muted">登录状态不会被主动清除，请检查网络或服务状态后重试。</p>
+          <small className="muted" style={{ display: "block", marginBottom: "1rem" }}>{loadError}</small>
+          <button type="button" className="primary" onClick={() => void loadMe()}>
+            <RefreshCw size={16} />
+            重试连接
+          </button>
+        </section>
+      </main>
+    );
+  }
   if (!me) return <Login onDone={loadMe} />;
   return (
     <AppShell>

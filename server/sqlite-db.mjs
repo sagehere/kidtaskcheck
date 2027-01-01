@@ -88,6 +88,10 @@ export class SqliteDatabase {
   }
 
   #getPrepared(sql) {
+    if (/^\s*(ALTER|CREATE|DROP)\b/i.test(sql)) {
+      this.#stmtCache.clear();
+      return this.#db.prepare(sql);
+    }
     const cached = this.#stmtCache.get(sql);
     if (cached) {
       this.#stmtCache.delete(sql);
@@ -141,7 +145,7 @@ export class SqliteDatabase {
         this.#db.exec("COMMIT");
         return result;
       } catch (error) {
-        this.#db.exec("ROLLBACK");
+        try { this.#db.exec("ROLLBACK"); } catch {}
         for (const undo of owner.rollback) undo();
         throw error;
       } finally { this.#owner = null; }
@@ -160,7 +164,7 @@ export class SqliteDatabase {
         this.#db.exec("COMMIT");
         return result;
       } catch (error) {
-        this.#db.exec("ROLLBACK");
+        try { this.#db.exec("ROLLBACK"); } catch {}
         for (const undo of owner.rollback) undo();
         throw error;
       } finally {

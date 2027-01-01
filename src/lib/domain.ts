@@ -223,7 +223,7 @@ export function achievementWindowRange(
 }
 
 export function reportWindowRange(
-  period: ReportPeriod,
+  period: "daily" | ReportPeriod,
   input?: string | Date,
   timezoneOffsetMinutes = DEFAULT_TIMEZONE_OFFSET_MINUTES
 ) {
@@ -231,6 +231,14 @@ export function reportWindowRange(
   const year = date.getUTCFullYear();
   const month = date.getUTCMonth();
   const day = date.getUTCDate();
+
+  if (period === "daily") {
+    return {
+      start: utcFromZonedParts(year, month, day, timezoneOffsetMinutes).toISOString(),
+      end: utcFromZonedParts(year, month, day + 1, timezoneOffsetMinutes).toISOString(),
+      label: `${year}-${pad(month + 1)}-${pad(day)}`
+    };
+  }
 
   if (period === "monthly") {
     return {

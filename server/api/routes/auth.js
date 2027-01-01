@@ -1,28 +1,19 @@
-import { json, ok, fail, body, cookie, id, nowIso, checkLoginRateLimit, verifyPassword, hashPassword, sessionCookie, ensureParentDelegatesSchema, sessionDurationDays, sessionExpiresAt, isRememberedSession, renewRememberedSession, hashSessionToken, clientIpFromRequest } from "../utils.js";
+import { json, ok, fail, body, cookies, findActiveSession, id, nowIso, checkLoginRateLimit, verifyPassword, hashPassword, sessionCookie, ensureParentDelegatesSchema, sessionDurationDays, sessionExpiresAt, isRememberedSession, renewRememberedSession, hashSessionToken, clientIpFromRequest } from "../utils.js";
 
 export async function handleAuthRoutes(path, method, request, env, actor) {
     if (path === "/auth/me" && method === "GET") {
-        const token = cookie(request, "session");
-        if (actor && token) {
-            const hashed = hashSessionToken(token);
-            const session = await env.DB.prepare("SELECT * FROM sessions WHERE token IN (?, ?) AND expires_at > ?")
-                .bind(hashed, token, nowIso()).first();
-            if (session) {
-                if (session.token === token) {
-                    await env.DB.prepare("UPDATE sessions SET token=? WHERE token=?").bind(hashed, token).run();
-                    session.token = hashed;
-                }
-                if (isRememberedSession(session)) {
-                    await renewRememberedSession(env, session);
-                    return json({ data: actor }, { headers: { "set-cookie": sessionCookie(token, env, request, sessionDurationDays(true)) } });
-                }
+        if (actor) {
+            const active = await findActiveSession(env, request);
+            if (active && isRememberedSession(active.session)) {
+                await renewRememberedSession(env, active.session);
+                return json({ data: actor }, { headers: { "set-cookie": sessionCookie(active.token, env, request, sessionDurationDays(true)) } });
             }
         }
         return ok(actor);
     }
     if (path === "/auth/logout" && method === "POST") {
-        const token = cookie(request, "session");
-        if (token) {
+        const tokens = cookies(request, "session");
+        for (const token of tokens) {
             await env.DB.prepare("DELETE FROM sessions WHERE token IN (?, ?)")
                 .bind(hashSessionToken(token), token).run();
         }

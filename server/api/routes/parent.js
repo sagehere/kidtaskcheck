@@ -1,3 +1,4 @@
+import { approvedGrowth, reopenGrowth } from "../growth.js";
 import { isWeekdayAllowed, normalizeTaskSubmissionDeadline, periodKey, signedPoints } from "../../../src/lib/domain.js";
 import { leaveRoute } from "../leave.js";
 import { ensureTrial } from "../trial.js";
@@ -1053,6 +1054,9 @@ WHERE id=?`)
             const prior = await env.DB.prepare("SELECT status FROM task_submissions WHERE id=? AND parent_id=?").bind(review[1], a.id).first();
             return fail("NOT_FOUND", prior ? (prior.status === "approved" ? "该提交已通过" : "该提交已驳回") : "待审核任务不存在", 404);
         }
+        const makeup = await env.DB.prepare("SELECT g.makeup,r.question,r.answer FROM growth_submissions g LEFT JOIN growth_queries r ON r.submission=g.submission AND r.parent_id=g.parent_id WHERE g.parent_id=? AND g.submission=? AND g.makeup=1").bind(a.id,sub.id).first();
+        if(makeup && !input.approved && !String(input.note||"").trim())return fail("REASON","请说明补报未通过的原因");
+        if(makeup?.question && !makeup.answer && input.approved)return fail("WAIT","请等待孩子补充说明");
         const status = input.approved ? "approved" : "rejected";
         if (status === "approved") {
             const existing = await env.DB.prepare("SELECT id FROM point_ledger WHERE source_type='task' AND source_id=?").bind(sub.id).first();
@@ -1075,7 +1079,8 @@ WHERE id=?`)
                     .bind(id(), sub.child_id, a.id, signedPoints(sub.point_type, awardedPoints), sub.id, sub.period_key, reviewNote, audit.type, audit.id, audit.label, now).run();
                 bonusResult = await awardTaskSetBonusIfReady(env, { ...sub, parent_id: a.id }, audit);
                 await reverseRequiredPenalty(env, { ...sub, parent_id: a.id }, audit);
-            }
+                await approvedGrowth(env, sub);
+            } else await reopenGrowth(env, sub);
             await env.DB.prepare("UPDATE notifications SET read_at=? WHERE recipient_type='user' AND recipient_id=? AND related_type='task_submission' AND related_id=? AND read_at IS NULL")
                 .bind(now, a.id, sub.id).run();
         });

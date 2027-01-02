@@ -161,8 +161,8 @@ function App() {
   return (
     <AppShell>
       {me.role === "admin" && <AdminApp me={me} refresh={loadMe} />}
-      {(me.role === "parent" || me.role === "parent_delegate") && <ParentApp me={me} refresh={loadMe} />}
-      {me.role === "child" && <ChildApp me={me} refresh={loadMe} />}
+      {(me.role === "parent" || me.role === "parent_delegate") && <ParentApp key={me.id} me={me} refresh={loadMe} />}
+      {me.role === "child" && <ChildApp key={me.id} me={me} refresh={loadMe} />}
     </AppShell>
   );
 }

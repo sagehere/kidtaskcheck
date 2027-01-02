@@ -177,6 +177,7 @@ WHERE pl.id=? AND pl.parent_id=? AND c.parent_id=? AND pl.source_type IN ('prais
         await ensureTrial(env);
         await env.DB.prepare("DELETE FROM task_help WHERE parent_id=?").bind(a.id).run();
         await env.DB.prepare("DELETE FROM submission_requests WHERE parent_id=?").bind(a.id).run();
+        for(const table of ["growth_profiles","growth_events","growth_submissions","growth_queries"]) await env.DB.prepare(`DELETE FROM ${table} WHERE child_id IN (${placeholders}) AND parent_id=?`).bind(...children,a.id).run();
         await env.DB.prepare(`DELETE FROM task_submissions WHERE child_id IN (${placeholders})`).bind(...children).run();
         await env.DB.prepare(`DELETE FROM reward_redemptions WHERE child_id IN (${placeholders})`).bind(...children).run();
         await env.DB.prepare(`DELETE FROM child_achievements WHERE child_id IN (${placeholders})`).bind(...children).run();
@@ -224,8 +225,10 @@ WHERE t.parent_id=? AND t.is_active=1 AND t.deleted_at IS NULL`).bind(a.id).all(
             .filter((row) => row.period_key === periodKey(row.period, undefined, offset))
             .map((row) => ({ childId: row.child_id, taskId: row.task_id, periodKey: row.period_key }));
         const childCards = children.map((child) => ({ ...child, balance: balances.get(child.id) || 0 }));
-        const pendingSubmissions = (await env.DB.prepare(`SELECT s.*, t.title, t.points, t.grading_mode, t.completion_standards_json, c.display_name child_name, ts.title task_set_title
+        const pendingSubmissions = (await env.DB.prepare(`SELECT s.*, g.day growth_day,g.detail,g.makeup,g.received,r.question,r.answer,t.title, t.points, t.grading_mode, t.completion_standards_json, c.display_name child_name, ts.title task_set_title
 FROM task_submissions s
+LEFT JOIN growth_submissions g ON g.submission=s.id AND g.parent_id=s.parent_id AND g.child_id=s.child_id
+LEFT JOIN growth_queries r ON r.submission=s.id AND r.parent_id=s.parent_id AND r.child_id=s.child_id
 JOIN tasks t ON t.id=s.task_id
 JOIN children c ON c.id=s.child_id
 LEFT JOIN task_sets ts ON ts.id=s.task_set_id

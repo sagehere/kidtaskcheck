@@ -1,0 +1,78 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { it, expect } from "vitest";
+import { Growth, GrowthReport } from "../src/Growth";
+
+const render = (state: any = {}, overrides: any = {}) => {
+  const growth = {
+    day: "2027-01-01",
+    clock: "18:00",
+    end: "20:00",
+    d: { marks: {} },
+    slots: [],
+    plans: [],
+    settings: { groups: {} },
+    pets: [],
+    makeups: [],
+    yesterdayTasks: [],
+    ...state,
+  };
+  const dash = { growth, rewards: [], tasks: [], ...overrides };
+  return renderToStaticMarkup(<Growth dash={dash} house={false} openHouse={() => {}} reload={() => {}} />);
+};
+it("C03 groups five equivalent reviews and excludes reversed ledger entries and spending", () => {
+  const items = [
+    { amount: -5, source_type: "task_required_penalty", sourceLabel: "冲回", reversed: 1 },
+    { amount: -2, source_type: "criticism", sourceLabel: "已撤销", revoked_at: "now" },
+    { amount: -3, source_type: "reward", sourceLabel: "兑换" },
+  ];
+  const html = render(
+    {},
+    {
+      dailyReview: { items },
+      tasks: Array.from({ length: 5 }, () => ({ title: "阅读", submissionStatus: "rejected" })),
+    },
+  );
+  expect(html).toContain("建议复盘 · 阅读</p>");
+  for (const label of ["冲回", "已撤销", "兑换"]) expect(html).not.toContain(label);
+});
+it("C01 E03 uses balance and a local greeting on missing AI", () => {
+  const html = render(
+    { active: "猫", pets: [{ id: "猫", name: "奶糖", level: 1 }], settings: { ai: true, groups: {} }, wear: {} },
+    { rewards: [{ title: "周末", cost_points: 200, isPinned: true }], balance: 156 },
+  );
+  expect(html).toContain("44 分");
+  expect(html).toContain("辛苦了");
+});
+it("E04 keeps missing observations separate and shows sources", () => {
+  const stats = Array.from({ length: 7 }, (_, i) => ({
+    date: "2027-01-0" + (i + 1),
+    issues: [],
+    observed: i < 5,
+    count: i < 4 ? 0 : undefined,
+    finish: i < 3 ? "自己想起" : "家人提醒",
+    accepted: 1,
+    missed: 0,
+    close: true,
+    leave: i === 6,
+  }));
+  const html = renderToStaticMarkup(<GrowthReport g={{ stats, plans: [] }} range={7} />);
+  expect(html).toContain("3/4（75%）");
+  expect(html).toContain("1 天缺记录");
+  expect(html).toContain("请假");
+  expect(html).toContain("暂无样本");
+});
+it("E04 counts the same cause only and excludes unresolved losses", () => {
+  const stats = ["忘记", "时间不够", "忘记", null]
+    .map((reason, i) => ({
+      date: String(i),
+      observed: true,
+      issues: ["read"],
+      opportunities: ["read"],
+      reviewed: reason ? 1 : 0,
+      reasons: reason ? [{ key: "read", reason }] : [],
+    }))
+    .reverse();
+  const html = renderToStaticMarkup(<GrowthReport g={{ stats, plans: [] }} range={7} />);
+  expect(html).toContain("1/2（50%）");
+  expect(html).toContain("未匹配原因 1 项");
+});

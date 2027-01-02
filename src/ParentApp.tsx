@@ -1,3 +1,4 @@
+import {FamilyGrowth} from "./Growth";
 import { useEffect, useRef, useState } from "react";
 import { Award, ClipboardCheck, Gift, KeyRound, MessageSquare, Plus, Printer, Star, Users } from "lucide-react";
 import {
@@ -797,6 +798,7 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
             ))}
           </div>
 
+          {dashboard.children?.map((child: Child)=><FamilyGrowth child={child} key={child.id}/>)}
           {dashboard.helpRequests?.length > 0 && (
             <section className="panel stack" style={{ marginTop: 16 }}>
               <div className="panel-title"><MessageSquare /><h2>孩子求助</h2></div>

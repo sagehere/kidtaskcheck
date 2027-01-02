@@ -209,3 +209,17 @@
 - 归档：分家庭/孩子/业务月小批原子归档，事实保存可核实收入和日期；可变业务依赖保留。`historicalActivityIncomplete` 说明旧数据缺失，不能用月净额估计收入。P2：0039–0041 迁移和 `tests/migration.test.ts`。
 - AI：scheduled 批次事务与补漏；`queue` / `cartoon-queue` 令牌保护结果、缓存、失败和重试；家庭/孩子有效性在入队、执行及提交检查；提供商请求置于事务外。P2：`tests/ai-recovery.test.ts`。
 - UI：当前工作区重试并保留旧数据；日程读取失败禁止保存；AI 草稿不被加载覆盖。
+
+## 17. 成长伙伴、两轮检查与补报
+
+- P0 入口为孩子今日、伙伴和家长今日。界面见 src/Growth.tsx、src/growth.css、src/ChildApp.tsx、src/ParentApp.tsx、src/parent/TodayPanels.tsx。
+- 服务端见 server/api/growth.js、router.mjs 和 routes/{child,parent,shared}.js。GET /api/growth 查看，POST /api/growth 提交动作，家长附 child 查询参数。孩子首页复用 dashboard 的日期、请假和任务。先应用 migrations/0050_growth.sql。
+- 检查标记独立于真实提交，必做按 required_count 展开。补报仅限日任务，原周期归属和实际申请时间分别保留。通过 /task-submissions 及原审核路由处理，保留原审核、任务集与净扣分冲回。要求补充时禁止直接通过。
+- growth_profiles 按家庭及孩子存安排、近期打卡和伙伴物品。growth_events 独立记录收入和购买，按事件去重，任务经验在审批事务内记入提交时伙伴。growth_submissions 保留归属日期、申请详情和伙伴，growth_queries 保留待补充内容。家庭积分仍仅查 point_ledger。
+- 回归见 tests/growth.test.ts、tests/migration.test.ts、tests/dashboard-benchmark.test.ts。提醒仅限页面运行且浏览器允许，AI 复用已有问候缓存。
+
+### 成长伙伴验收补充
+
+- 逐项证据见 docs/GROWTH_ACCEPTANCE.md。新增 tests/growth-view.test.tsx 与 tests/growth-browser.py，后者使用 tests/helpers/audit-ui-server.mjs 的隔离 GROWTH_AUDIT 模式。
+- 家长安排支持 pauseGuide、pauseMakeup，伙伴和设备提醒单独配置。进化纪念从成长流水首次跨级日期计算。随行装扮归各伙伴，库存和收益上限归孩子。回顾排除已撤回、已冲正项目，复盘通过 source 关联原始事项，异议处理不计改进奖励。
+- 成长报告只按可核实的记录计算。缺失日期、请假、未确认提醒与未匹配原因分开显示。旧记录无关联时不能推算相同原因。切换账号时按身份重建页面。

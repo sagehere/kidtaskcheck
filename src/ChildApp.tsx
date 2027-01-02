@@ -1,5 +1,6 @@
+import { Growth } from "./Growth";
 import { useEffect, useRef, useState, type DragEvent, type PointerEvent } from "react";
-import { Award, Calendar, ClipboardCheck, Coins, Eye, EyeOff, Gift, Package, Pin, Star } from "lucide-react";
+import { Award, Calendar, ClipboardCheck, PawPrint, Coins, Eye, EyeOff, Gift, Package, Pin, Star } from "lucide-react";
 import { Me, LedgerRow, LedgerResponse, WarehouseItem, REFRESH_INTERVAL_MS, ChildScheduleData, DailyReview } from "./types/api";
 import { api } from "./api/client";
 import { Empty, FeedbackToast, Tabs, icon, formatPeriod, formatReset, formatTime, rewardDisplayTitle } from "./components/UI";
@@ -66,7 +67,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
-  const [activeTab, setActiveTab] = useState<"tasks" | "rewards" | "warehouse" | "schedule">("tasks");
+  const [activeTab, setActiveTab] = useState<"tasks" | "partner" | "rewards" | "warehouse" | "schedule">("tasks");
   const [schedule, setSchedule] = useState<ChildScheduleData>({ slots: [], items: [] });
   const [activeScheduleSlotId, setActiveScheduleSlotId] = useState("");
   const [showScheduleOnWall, setShowScheduleOnWall] = useState(() => {
@@ -87,7 +88,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const [ledgerOpen, setLedgerOpen] = useState(false);
   const [achievementTipId, setAchievementTipId] = useState("");
   const [dashboardLoading, setDashboardLoading] = useState(true);
-  const loadDashLockRef = useRef(false);
+  const loadDashLockRef = useRef<Promise<void> | null>(null);
   const dailyReviewEntryRef = useRef(true);
   const taskOrderRef = useRef<string[]>([]);
   const taskOrderSavingRef = useRef(false);
@@ -478,9 +479,18 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const availableScheduleTasks = activeTasks.filter((task: any) => scheduledCountForTask(task.id) < getTaskScheduleLimit(task.id));
   const selectedScheduleSlot = schedule.slots.find((slot) => slot.id === activeScheduleSlotId);
 
-  async function loadDashboard() {
-    if (loadDashLockRef.current) return;
-    loadDashLockRef.current = true;
+  function loadDashboard() {
+    if (!loadDashLockRef.current) loadDashLockRef.current = readDashboard();
+    return loadDashLockRef.current;
+  }
+
+  async function reloadAfterGrowth() {
+    // A poll started before the write cannot confirm its result.
+    if (loadDashLockRef.current) await loadDashLockRef.current;
+    await loadDashboard();
+  }
+
+  async function readDashboard() {
     try {
       const dailyReviewEntry = dailyReviewEntryRef.current;
       const dashData = await api<any>(`/dashboard/child${dailyReviewEntry ? "?dailyReviewEntry=1" : ""}`);
@@ -490,7 +500,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       setError("加载数据失败，可点击重试");
     } finally {
       setDashboardLoading(false);
-      loadDashLockRef.current = false;
+      loadDashLockRef.current = null;
     }
   }
 
@@ -812,18 +822,19 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       navigation={[
         { value: "tasks", label: "今日", icon: <ClipboardCheck /> },
         { value: "rewards", label: "奖励", icon: <Gift /> },
+        ...(dash.growth && !dash.growth.settings.off ? [{value:"partner",label:"伙伴",icon:<PawPrint/>}] : []),
         { value: "warehouse", label: "仓库", icon: <Package /> },
         { value: "schedule", label: "日程", icon: <Calendar /> }
       ]}
       activeNavigation={activeTab}
-      onNavigate={(value) => setActiveTab(value as typeof activeTab)}
+      onNavigate={(value) => {if(value!=="tasks")setRound(null);setActiveTab(value as typeof activeTab)}}
     >
       <section className="hero-band child">
         <div>
           <p>孩子面板</p>
           <h1>{me.displayName}</h1>
         </div>
-        {dash.aiGreeting
+        {dash.aiGreeting && !(activeTab==="tasks" && dash.growth?.active && dash.growth.settings.ai && !dash.growth.settings.off)
           ? <p className="ai-greeting">{dash.aiGreeting}{dash.aiRefreshPending ? ` · ${dash.aiGreetingDate || ""} 等待更新` : ""}</p>
           : dash.aiRefreshPending ? <p className="ai-greeting muted">AI 寄语等待更新</p> : null
         }
@@ -837,6 +848,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       {scheduleError && <div className="error" role="alert">{scheduleError}<button type="button" className="secondary" onClick={() => void loadSchedule()}>重试日程</button></div>}
       {error && <div className="actions" style={{ justifyContent: "center", marginBottom: "0.5rem" }}><button className="secondary" onClick={() => void load()}>重试</button></div>}
 
+      {dash.growth && !round && ((activeTab==="tasks"&&!dash.growth.settings.pauseGuide) || activeTab==="partner") && <Growth key={me.id+dash.growth.day+activeTab} dash={dash} reload={reloadAfterGrowth} house={activeTab==="partner"&&!dash.growth.settings.off} openHouse={()=>setActiveTab("partner")}/>}
       <section className="panel" style={{ marginTop: 16 }}>
         <div className="panel-title"><Award /><h2>成就墙</h2><small>已展示 {dash.achievements.length}/3</small></div>
         <div className="cards scroll-list">
@@ -1163,8 +1175,8 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
 
       {ledgerOpen && <LedgerModal historyIncomplete={historyIncomplete} title="我的积分清单" rows={ledger} onClose={() => setLedgerOpen(false)} />}
 
-      {dailyReview && (
-        <div className="modal-backdrop daily-review-backdrop" role="dialog" aria-modal="true" aria-label="昨日表现回顾">
+      {dailyReview && activeTab==="tasks" && (
+        <details className="panel"><summary>昨日表现回顾</summary>
           <section className="panel daily-review-modal">
             <div className="panel-title daily-review-title"><Star /><div><h2>昨日表现回顾</h2><small>{dailyReview.reviewDate} · {dailyReview.timezoneLabel}</small></div></div>
             <p>
@@ -1218,7 +1230,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
               {busy === "daily-review:acknowledge" ? "签收中..." : "我知道了"}
             </button>
           </section>
-        </div>
+        </details>
       )}
     </Shell>
   );

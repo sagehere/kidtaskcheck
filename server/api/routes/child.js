@@ -1,3 +1,4 @@
+import {submissionInfo,growthView} from "../growth.js";
 import { isWeekdayAllowed, nextPeriodReset, normalizeWeekdays, periodKey, taskSubmissionDeadlineState } from "../../../src/lib/domain.js";
 import { leaveDays } from "../leave.js";
 import { ensureTrial, weeklyProgress } from "../trial.js";
@@ -78,7 +79,7 @@ async function handleChildRoutesInner(path, method, request, env, actor) {
         const task = await env.DB.prepare("SELECT t.* FROM tasks t JOIN task_assignees ta ON ta.task_id=t.id WHERE t.id=? AND ta.child_id=? AND t.parent_id=? AND t.is_active=1 AND t.deleted_at IS NULL")
             .bind(input.taskId, a.id, a.parent_id).first();
         if (!task) return fail("NOT_ASSIGNED", "任务不存在或未分配给当前孩子", 404);
-        const submittedAt = nowIso();
+        let submittedAt = nowIso();
         if (path === "/task-submissions/help") {
             if (!["看不懂步骤", "缺少物品", "需要一起做"].includes(input.reason)) {
                 return fail("INVALID_REASON", "请选择求助原因");
@@ -114,19 +115,23 @@ async function handleChildRoutesInner(path, method, request, env, actor) {
                 .bind(a.parent_id, a.id, input.token, task.id).run();
         }
         const offset = await timezoneOffsetMinutes(env);
+        const info = await submissionInfo(env,a,input,task,submittedAt,offset);
+        submittedAt=info.at;
         if ((await leaveDays(env, a.parent_id, a.id)).has(periodKey("daily", submittedAt, offset))) {
             return fail("ON_LEAVE", "今天请假，暂停提交", 409);
         }
         const pkey = periodKey(task.period, submittedAt, offset);
         const deadlineExempted = await env.DB.prepare("SELECT 1 FROM task_submission_deadline_exemptions WHERE task_id=? AND child_id=? AND parent_id=? AND period_key=?")
             .bind(task.id, a.id, a.parent_id, pkey).first();
-        if (taskSubmissionDeadlineState(task.period, task.submission_deadline_json, submittedAt, offset).locked && !deadlineExempted) {
+        if(input.makeupDay===periodKey("daily",nowIso(),offset)&&(!taskSubmissionDeadlineState(task.period,task.submission_deadline_json,submittedAt,offset).locked||deadlineExempted))return fail("USE_NORMAL","请直接提交今天的任务",409);
+        if (!input.makeupDay && taskSubmissionDeadlineState(task.period, task.submission_deadline_json, submittedAt, offset).locked && !deadlineExempted) {
             return fail("TASK_SUBMISSION_DEADLINE_EXCEEDED", "已超过任务提交截止时间", 409);
         }
         if (!isWeekdayAllowed(task.enabled_weekdays, submittedAt, offset)) {
             return fail("TASK_NOT_ENABLED_TODAY", "该任务今天未启用", 409);
         }
         const used = await childUsageForPeriod(env, "task_submissions", "task_id", task.id, a.id, pkey, ["pending", "approved"]);
+        if (input.expectedUsed !== undefined && used !== input.expectedUsed) return fail("STALE","进度已更新，请刷新",409);
         if (used >= Number(task.limit_count || 1)) {
             return fail("LIMIT_REACHED", "已达到本周期提交次数限制", 409);
         }
@@ -134,13 +139,14 @@ async function handleChildRoutesInner(path, method, request, env, actor) {
         const taskSet = await taskSetForSubmission(env, a.parent_id, a.id, task.id);
         await env.DB.prepare("INSERT INTO task_submissions (id, task_id, child_id, parent_id, period_key, submitted_at, status, task_set_id) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)")
             .bind(submissionId, task.id, a.id, a.parent_id, pkey, submittedAt, taskSet?.id || null).run();
+        await info.record(submissionId,used);
         await notify(env, {
             recipientType: "user",
             recipientId: a.parent_id,
             actorType: "child",
             actorId: a.id,
-            title: "有新的任务待审核",
-            body: `${a.displayName} 提交了「${task.title}」${taskSet ? `（任务集：${taskSet.title}）` : ""}。`,
+            title: input.makeupDay ? "补报待核实 · "+input.makeupDay : "有新的任务待审核",
+            body: `${input.makeupDay ? "补报 "+input.makeupDay+" "+String(input.detail).slice(0,80)+" · " : ""}${a.displayName} 提交了「${task.title}」${taskSet ? `（任务集：${taskSet.title}）` : ""}。`,
             eventType: "task_submitted",
             relatedType: "task_submission",
             relatedId: submissionId
@@ -384,13 +390,14 @@ ORDER BY ca.unlocked_at DESC`).bind(a.id).all()).results);
         const visiblePinnedTaskId = taskRows.some((task) => task.id === pinnedTaskId) ? pinnedTaskId : null;
         const visiblePinnedRewardId = rewards.some((reward) => reward.id === pinnedRewardId) ? pinnedRewardId : null;
         const childRow = await env.DB.prepare("SELECT id, parent_id, display_name, ai_enabled, gender, birth_date FROM children WHERE id=?").bind(a.id).first();
-        const snapshot = childRow ? await loadAiGreetingSnapshot(env, childRow, offset) : { greeting: "", aiRefreshPending: false };
+        const snapshot = childRow ? await loadAiGreetingSnapshot(env, childRow, offset).catch(()=>({greeting:"",aiRefreshPending:false})) : { greeting: "", aiRefreshPending: false };
         return ok({
             child: a,
             balance: await balance(env, a.id),
             pinnedTaskId: visiblePinnedTaskId,
             pinnedRewardId: visiblePinnedRewardId,
             tasks: taskRows,
+            growth: await growthView(env,a.parent_id,a.id,{offset,days,tasks:currentTasks.results,at:reviewAt,unavailableWish:pinnedRewardId&&!visiblePinnedRewardId}),
             taskSets: await childTaskSetsWithProgress(env, taskSets, a, offset, reviewAt),
             rewards,
             aiGreeting: snapshot.greeting,

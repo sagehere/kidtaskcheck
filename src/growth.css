@@ -1,0 +1,214 @@
+.growth {
+  margin: 14px 0;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.growth fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  margin: 0;
+  display: grid;
+  gap: 12px;
+}
+.growth details {
+  border-top: 1px solid #95b3ac55;
+  padding: 12px 0;
+}
+.growth summary {
+  cursor: pointer;
+  font-weight: 700;
+  line-height: 2;
+}
+.growth button:not(.primary) {
+  background: #edf5f2;
+  color: #19584c;
+  border: 1px solid #cde1dc;
+  border-radius: 14px;
+  padding: 9px 14px;
+  font: inherit;
+  min-height: 44px;
+}
+.growth button[aria-pressed="true"],
+.growth button:hover:not(:disabled) {
+  background: #176856;
+  color: white;
+}
+.growth .actions {
+  flex-wrap: wrap;
+  display: flex;
+  gap: 8px;
+}
+.growth progress {
+  width: 100%;
+  accent-color: #13846d;
+  height: 12px;
+}
+.growth input:not([type="checkbox"]),
+.growth select {
+  width: 100%;
+  margin: 6px 0;
+  min-height: 44px;
+}
+.growth label {
+  display: block;
+  margin: 6px 0;
+}
+.growth h2 {
+  font-size: clamp(18px, 3vw, 25px);
+  margin: 8px 0;
+}
+.growth .grow-line {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 5px 0;
+}
+.growth .grow-line span {
+  flex: 1;
+}
+.growth .grow-line > div {
+  flex: 1;
+  min-width: 135px;
+}
+.growth .focus-task,
+.growth .habitat {
+  text-align: center;
+  padding: 18px;
+  border-radius: 22px;
+  background: linear-gradient(#e1f5f1, #fff6df);
+  color: #20483c;
+}
+.growth .focus-task .primary {
+  width: 100%;
+  margin: 12px 0;
+  min-height: 52px;
+}
+.growth .focus-task .actions {
+  justify-content: center;
+  margin: 10px 0;
+}
+.grow-animals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+  gap: 8px;
+  margin: 10px 0;
+}
+.buddy {
+  width: 86px;
+  max-width: 100%;
+  display: block;
+  margin: auto;
+}
+.habitat .buddy {
+  width: 190px;
+}
+.habitat.scene1 {
+  background: #cef0c8;
+}
+.habitat.scene2 {
+  background: #bde4f6;
+}
+.habitat.scene3 {
+  background: #eedffd;
+}
+.habitat.scene4 {
+  background: #dfeefa;
+}
+.habitat.scene5 {
+  background: #29315a;
+  color: white;
+}
+.habitat.scene6 {
+  background: #ffe5ec;
+}
+.growth [role="status"] {
+  color: #146650;
+  position: sticky;
+  bottom: 85px;
+  background: white;
+  border-radius: 10px;
+  text-align: center;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .buddy:not(.still) {
+    animation: breathe 3s ease-in-out infinite;
+  }
+  .buddy:not(.still):hover {
+    animation: breathe 0.4s ease-in-out infinite;
+  }
+}
+@keyframes breathe {
+  50% {
+    transform: translateY(-4px) rotate(2deg);
+  }
+}
+.app .hero-band.child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  min-height: 0;
+  padding: 14px 20px;
+  background: linear-gradient(115deg, #185d59, #2e8270);
+  gap: 8px;
+}
+.app .hero-band.child .metric.large {
+  width: auto;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  color: white;
+}
+.app .hero-band.child .metric.large strong {
+  font-size: 20px;
+}
+.app .hero-band.child h1 {
+  font-size: 21px;
+}
+.app .hero-band.child .ai-greeting {
+  order: 3;
+  width: 100%;
+}
+.growth button.pet-link {
+  padding: 5px 9px;
+  font-size: 13px;
+}
+.growth .pet-link .buddy {
+  width: 68px;
+}
+.garden {
+  display: grid;
+  grid-template-columns: 1fr 2fr 1fr;
+  align-items: end;
+  padding: 10px 0;
+  background: radial-gradient(ellipse 55% 15% at 50% 87%, #a5c69980 0 90%, transparent 92%);
+}
+.garden span {
+  font-size: clamp(24px, 5vw, 54px);
+  padding-bottom: 12px;
+}
+.badge-shelf {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+.badge-shelf span {
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: #f7f0dc;
+  color: #61471e;
+}
+.growth fieldset > * {
+  min-width: 0;
+}
+.growth button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

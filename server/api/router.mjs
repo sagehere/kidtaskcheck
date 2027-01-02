@@ -1,3 +1,4 @@
+import {growthRoute} from "./growth.js";
 import { actorFromRequest, bootstrap, fail, logSystemError, validateNonGetRequest } from "./utils.js";
 import { AiProviderError } from "./ai/providers.js";
 import { handleAuthRoutes } from "./routes/auth.js";
@@ -16,6 +17,7 @@ async function route(request, env, ctx) {
     const method = request.method;
     const actor = path === "/auth/login" && method === "POST" ? null : await actorFromRequest(request, env);
 
+    if(path==="/growth") return growthRoute(request,env,actor,url);
     const result =
         (await handleAuthRoutes(path, method, request, env, actor)) ||
         (await handleAdminRoutes(path, method, request, env, actor)) ||

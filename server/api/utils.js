@@ -701,8 +701,12 @@ export async function childDailyReview(env, childId, offsetMinutes, at = nowIso(
     if (!child || Number(child.daily_review_enabled) === 0) return null;
     const { reviewDate, start, end, review } = await findOrCreateChildDailyReview(env, childId, offsetMinutes, at);
     if (review?.acknowledged_at) return null;
-    const rows = (await env.DB.prepare(`SELECT * FROM point_ledger
-WHERE child_id=? AND datetime(created_at)>=datetime(?) AND datetime(created_at)<datetime(?)
+    const rows = (await env.DB.prepare(`SELECT l.*,
+ CASE WHEN l.source_type='task_required_penalty' AND l.amount<0 THEN (
+   SELECT sum(x.amount)>=0 FROM point_ledger x WHERE x.parent_id=l.parent_id AND x.child_id=l.child_id
+   AND x.source_type=l.source_type AND x.source_id=l.source_id AND x.period_key=l.period_key
+ ) ELSE 0 END reversed
+FROM point_ledger l WHERE child_id=? AND datetime(created_at)>=datetime(?) AND datetime(created_at)<datetime(?)
 ORDER BY datetime(created_at) DESC, created_at DESC, id DESC`)
         .bind(childId, start, end).all()).results;
     const notificationCount = Number((await env.DB.prepare(`SELECT COUNT(*) count FROM notifications

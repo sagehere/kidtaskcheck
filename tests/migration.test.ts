@@ -34,13 +34,13 @@ describe("Task 35: Migration Smoke Test", () => {
 
   it("all migration files apply sequentially on empty DB without errors", () => {
     const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith(".sql")).sort();
-    expect(files.length).toBe(50);
+    expect(files.length).toBe(51);
     expect(files).toEqual(expect.arrayContaining([
       "0045_task_batches.sql",
       "0046_delivery.sql",
       "0047_rotations.sql",
       "0048_child_leave.sql",
-      "0049_business_simplification.sql"
+      "0049_business_simplification.sql","0050_growth.sql"
     ]));
     const db = new SqliteTestDb();
     for (const file of files) {
@@ -50,7 +50,7 @@ describe("Task 35: Migration Smoke Test", () => {
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().results as any[];
     const tableNames = tables.map((t: any) => t.name).sort();
     expect(tableNames).toEqual(expect.arrayContaining([
-      "users", "children", "tasks", "rewards", "parent_report_settings",
+      "growth_queries","growth_profiles","growth_events","growth_submissions","users", "children", "tasks", "rewards", "parent_report_settings",
       "task_submissions", "task_sets", "reward_redemptions", "point_ledger",
       "notifications", "sessions", "feedback_templates", "parent_delegates",
       "ai_cartoon_report_jobs", "task_categories", "achievements", "child_achievements",

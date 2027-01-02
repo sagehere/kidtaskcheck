@@ -1,3 +1,4 @@
+import {api} from "../api/client";
 import { useEffect, useState } from "react";
 import { BadgeCheck, Calendar, Check, ChevronDown, ClipboardCheck, Gift, MessageSquare, Plus, RotateCcw, SlidersHorizontal, Trash2 } from "lucide-react";
 import { Child, FeedbackTemplate, Task } from "../types/api";
@@ -159,6 +160,8 @@ export function ReviewPanel({
               <article id={"review-" + item.id} tabIndex={-1} className="row" key={item.id}>
                 <div>
                   <strong>{item.title}</strong>
+                  {!!item.makeup&&<div><small>{item.question} {item.answer||""}</small><button className="secondary" onClick={async()=>{const question=prompt("请孩子补充什么？");if(question)try{await api("/growth?child="+encodeURIComponent(item.child_id),{method:"POST",body:JSON.stringify({action:"ask",id:item.id,question})});alert("已请求补充")}catch(e){alert((e as Error).message)}}}>请孩子补充</button></div>}
+                  {item.detail && <small>{item.makeup ? "补报待核实" : "完成时段"} · {item.growth_day} · {item.detail} · 申请于 {new Date(item.received).toLocaleString()}</small>}
                   <span>
                     {item.child_name} · {item.period_key}
                     {item.task_set_title ? ` · 任务集：${item.task_set_title}${item.taskSetProgress ? `（${item.taskSetProgress.completed || 0}/${item.taskSetProgress.total || 0}）` : ""}` : ""}

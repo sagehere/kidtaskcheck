@@ -1,3 +1,4 @@
+import { PetBubble, petLines, usePetSpeech, type Speech } from "./PetSpeech";
 import { FloatingPet } from "./FloatingPet";
 import { useState, useEffect, useRef } from "react";
 import { api } from "./api/client";
@@ -137,7 +138,7 @@ function FoodList({ g, pet, act }: any) {
               </span>
               <button
                 disabled={!quantity || !feedsLeft || !gain}
-                onClick={() => act("use", { item: label, quantity }, "真好吃！")}
+                onClick={() => act("use", { item: label, quantity })}
               >
                 喂{label}
               </button>
@@ -154,6 +155,7 @@ function FoodList({ g, pet, act }: any) {
   );
 }
 export function PocketPartner({ g, childId, reload, openHouse }: any) {
+  const voice = usePetSpeech();
   const [open, setOpen] = useState(false);
   const [feeding, setFeeding] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -176,13 +178,13 @@ export function PocketPartner({ g, childId, reload, openHouse }: any) {
     }, 60000);
     return () => window.clearInterval(timer);
   }, [open, limited, g.day, g.settings.minutes]);
-  async function act(action: string, data: any, msg: string) {
+  async function act(action: string, data: any) {
     if (busy) return;
     setBusy(true);
     try {
       await post({ action, day: g.day, ...data });
-      setNote(msg);
-      setFeeding(false);
+      setOpen(false);
+      voice.say(g.active, petLines(g.active, action, data.item, "食物"));
     } catch (e) {
       setNote((e as Error).message);
     } finally {
@@ -200,7 +202,12 @@ export function PocketPartner({ g, childId, reload, openHouse }: any) {
       name={pet.name}
       avatar={<Buddy g={g} />}
       open={open}
-      onOpen={setOpen}
+      speech={voice.speech}
+      still={g.settings.still}
+      onOpen={(next) => {
+        if (next) voice.clear();
+        setOpen(next);
+      }}
     >
       <header>
         <strong>
@@ -216,7 +223,7 @@ export function PocketPartner({ g, childId, reload, openHouse }: any) {
       ) : (
         <fieldset disabled={busy}>
           <div className="pet-actions">
-            <button onClick={() => act("pat", {}, "它开心地蹭了蹭你的手！")}>摸摸它</button>
+            <button onClick={() => act("pat", {})}>摸摸它</button>
             <button
               aria-expanded={feeding}
               onClick={() => {
@@ -235,7 +242,24 @@ export function PocketPartner({ g, childId, reload, openHouse }: any) {
     </FloatingPet>
   );
 }
-function House({ g, act }: { g: any; act: any }) {
+function HouseReply({ g, speech }: { g: any; speech: Speech }) {
+  const anchor = useRef<HTMLDivElement>(null);
+  const [away, setAway] = useState(false);
+  useEffect(() => {
+    const observer = new IntersectionObserver(([entry]) => setAway(!entry.isIntersecting), {
+      rootMargin: "-74px 0px -80px",
+    });
+    observer.observe(anchor.current!.parentElement!);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div ref={anchor} className={away ? "house-reply away" : "house-reply"}>
+      <PetBubble speech={speech} still={g.settings.still} />
+      {away && <Buddy g={g} />}
+    </div>
+  );
+}
+function House({ g, act, speech }: { g: any; act: any; speech: Speech | null }) {
   const [feeding, setFeeding] = useState(false);
   const feedsLeft = Math.max(0, (g.settings.feedLimit ?? 3) - (g.d.feeds || 0));
   const [kind, setKind] = useState("猫"),
@@ -253,6 +277,7 @@ function House({ g, act }: { g: any; act: any }) {
               {scenes[pet.scene || 0]} · {Object.values(g.wear).filter(Boolean).join(" · ")}
             </strong>
             <div className="garden">
+              {speech && speech.kind === g.active && <HouseReply g={g} speech={speech} key={speech.id} />}
               <span>
                 {["🪴", "🌳", "🌴", "☁️", "☃️", "🌙", "🏰"][pet.scene || 0]}
                 {g.wear.家具 === "小床" ? "🛏️" : g.wear.家具 ? "🪑" : ""}
@@ -278,7 +303,7 @@ function House({ g, act }: { g: any; act: any }) {
             <button aria-expanded={feeding} onClick={() => setFeeding(!feeding)}>
               喂食 · 剩 {feedsLeft} 次
             </button>{" "}
-            <button type="button" onClick={() => act("pat", {}, "它开心地蹭了蹭你的手！")}>
+            <button type="button" onClick={() => act("pat", {})}>
               摸摸它
             </button>
           </div>
@@ -655,7 +680,8 @@ export function Growth({ dash, house, reload, view = "home", setView }: any) {
     arr.filter((x) => x.sent).length +
     "/" +
     arr.length;
-  const run = async (fn: () => Promise<unknown>, msg: string, advance = false) => {
+  const voice = usePetSpeech();
+  const run = async (fn: () => Promise<unknown>, msg: string, advance = false, onSuccess?: () => void) => {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
@@ -664,6 +690,7 @@ export function Growth({ dash, house, reload, view = "home", setView }: any) {
       await fn();
       await reload();
       setNote(msg);
+      onSuccess?.();
       if (advance) {
         setPrev(focus.key);
         setKey("");
@@ -678,8 +705,18 @@ export function Growth({ dash, house, reload, view = "home", setView }: any) {
       lock.current = false;
     }
   };
-  const act = (action: string, data: any = {}, msg = "已保存") =>
-    run(() => post({ action, day: g.day, ...data }), msg);
+  const act = (action: string, data: any = {}, msg = "已保存") => {
+    const type = g.shop?.find(([name]: string[]) => name === data.item)?.[2];
+    const kind = data.kind || g.active;
+    const lines = house ? petLines(kind, action, data.item, type, !!type && g.wear[type] === data.item) : [];
+    if (house) voice.clear();
+    return run(
+      () => post({ action, day: g.day, ...data }),
+      lines.length ? "" : msg,
+      false,
+      () => voice.say(kind, lines),
+    );
+  };
   const send = (data: any) => {
     const id =
       "growth:" +
@@ -770,7 +807,7 @@ export function Growth({ dash, house, reload, view = "home", setView }: any) {
         {house && g.settings.minutes > 0 && d.played >= g.settings.minutes ? (
           <p>今天的互动时间到了，明天见！仍可去今日打卡。</p>
         ) : house ? (
-          <House key={g.active} g={{ ...g, greeting: dash.aiGreeting }} act={act} />
+          <House speech={voice.speech} key={g.active} g={{ ...g, greeting: dash.aiGreeting }} act={act} />
         ) : (
           <>
             {view !== "home" ? (

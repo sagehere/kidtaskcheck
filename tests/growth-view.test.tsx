@@ -1,3 +1,4 @@
+import { petLines } from "../src/PetSpeech";
 import { renderToStaticMarkup } from "react-dom/server";
 import { it, expect } from "vitest";
 import { Growth, GrowthReport, PocketPartner } from "../src/Growth";
@@ -97,4 +98,21 @@ it("hides the floating companion until adoption and when disabled by the parent"
     pets: [{ id: "猫", name: "奶糖", level: 1 }],
     settings: { groups: {}, off: true },
   })).not.toContain("pet-link");
+});
+
+it("gives each species distinct petting and food responses without replacing unrelated notices", () => {
+  const replies = new Set<string>();
+  for (const kind of ["猫","狗","兔","狐","熊猫","龙"]) {
+    const pats = petLines(kind, "pat");
+    expect(new Set(pats).size).toBeGreaterThanOrEqual(6);
+    pats.forEach(line=>replies.add(line));
+    for (const food of ["苹果","胡萝卜","小蛋糕","豪华便当"]) {
+      const choices = petLines(kind,"use",food,"食物");
+      expect(new Set(choices).size).toBeGreaterThanOrEqual(8);
+      choices.forEach(line=>replies.add(line));
+    }
+  }
+  expect(replies.size).toBeGreaterThanOrEqual(74);
+  expect(petLines("猫","use","小球","玩具",true)).not.toEqual(petLines("猫","use","小球","玩具"));
+  expect(petLines("猫","goals")).toEqual([]);
 });

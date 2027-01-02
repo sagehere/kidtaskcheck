@@ -1,3 +1,4 @@
+import { PetBubble, type Speech } from "./PetSpeech";
 import { useEffect, useRef, useState, type ReactNode, type PointerEvent } from "react";
 
 type Point = { x: number; y: number };
@@ -18,12 +19,14 @@ type Props = {
   storageKey: string;
   name: string;
   avatar: ReactNode;
+  speech: Speech | null;
+  still?: boolean;
   children: ReactNode;
   open: boolean;
   onOpen: (open: boolean) => void;
 };
 
-export function FloatingPet({ storageKey, name, avatar, children, open, onOpen }: Props) {
+export function FloatingPet({ storageKey, name, avatar, speech, still, children, open, onOpen }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const drag = useRef<{ id: number; start: Point; origin: Point } | null>(null);
@@ -107,6 +110,10 @@ export function FloatingPet({ storageKey, name, avatar, children, open, onOpen }
         ...(above ? { bottom: height - top + 6 } : { top: top + size + 6 }),
         maxHeight: Math.max(top, maxY - top) - 6,
       };
+  const bubbleWidth = Math.min(width, 216);
+  const center = left + size / 2;
+  const bubbleLeft = clamp(center - bubbleWidth / 2, width - bubbleWidth);
+  const below = top < maxY - top;
   return (
     <div ref={root} className="pet-area">
       <button
@@ -150,6 +157,18 @@ export function FloatingPet({ storageKey, name, avatar, children, open, onOpen }
       >
         {avatar}
       </button>
+      {!open && speech && size > 0 && (
+        <div
+          className="pet-caption"
+          style={{
+            width: bubbleWidth,
+            left: bubbleLeft,
+            ...(below ? { top: top + size + 9 } : { bottom: height - top + 9 }),
+          }}
+        >
+          <PetBubble key={speech.id} speech={speech} still={still} below={below} tip={center - bubbleLeft} />
+        </div>
+      )}
       {open && (
         <div
           className="growth pet-menu"

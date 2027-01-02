@@ -228,3 +228,7 @@
 ### 儿童悬浮伙伴
 
 P0 见 src/FloatingPet.tsx、src/ChildApp.tsx、src/Growth.tsx 和 src/growth.css。拖动使用 Pointer Events，位置按孩子在本机浏览器存储，保存相对可移动区域的比例。PocketPartner 与家园共用 Buddy、FoodList 及原有 /growth 动作。测试见 tests/growth-browser.py 与 tests/growth-view.test.tsx。
+
+### 伙伴互动反馈
+
+src/PetSpeech.tsx 提供本地语库、去重选词和限时气泡。src/Growth.tsx 在伙伴动作成功后展示对应反馈，失败保留错误提示。悬浮位置由 src/FloatingPet.tsx 计算，家园使用 HouseReply。样式和减少动画策略见 src/growth.css。新增食物或伙伴时同步检查 tests/growth-view.test.tsx 与 tests/growth-browser.py。

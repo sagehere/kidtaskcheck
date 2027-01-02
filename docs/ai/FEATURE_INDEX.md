@@ -224,3 +224,7 @@
 - 成就墙在仓库，心愿在奖励，紧凑清单从任务墙打开。目标和补报在今日更多。停用伙伴后仍可在更多中复盘。
 - server/api/growth.js 中的 approvedGrowth 按提交归属日的 task 事件累计第 1、3、5 项。达标和自主周奖励随首次事件发放，库存随审核事务保存。feed 事件和每日次数按孩子计算，不共用抚摸事件。家庭积分独立。
 - server/api/routes/shared.js 提供家长待核实计数，详情按需加载。tests/growth.test.ts、tests/growth-browser.py 覆盖喂食和多端流程。
+
+### 儿童悬浮伙伴
+
+P0 见 src/FloatingPet.tsx、src/ChildApp.tsx、src/Growth.tsx 和 src/growth.css。拖动使用 Pointer Events，位置按孩子在本机浏览器存储，保存相对可移动区域的比例。PocketPartner 与家园共用 Buddy、FoodList 及原有 /growth 动作。测试见 tests/growth-browser.py 与 tests/growth-view.test.tsx。

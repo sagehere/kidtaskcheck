@@ -1,3 +1,4 @@
+import { FloatingPet } from "./FloatingPet";
 import { useState, useEffect, useRef } from "react";
 import { api } from "./api/client";
 import "./growth.css";
@@ -118,6 +119,122 @@ function History({ g }: { g: any }) {
     </details>
   );
 }
+function FoodList({ g, pet, act }: any) {
+  const feedsLeft = Math.max(0, (g.settings.feedLimit ?? 3) - (g.d.feeds || 0));
+  return (
+    <section className="food-list">
+      <strong>给{pet.name}喂食</strong>
+      {!feedsLeft ? <p>今天的喂食次数已用完</p> : !g.bondLeft && <p>今日亲密度已达上限</p>}
+      {g.shop
+        .filter((x: any) => x[2] === "食物")
+        .map(([label, , , , bond]: any) => {
+          const quantity = g.items[label] || 0;
+          const gain = Math.min(g.bondLeft, bond);
+          return (
+            <div key={label} className="grow-line">
+              <span>
+                {label} × {quantity} · 亲密 +{gain}
+              </span>
+              <button
+                disabled={!quantity || !feedsLeft || !gain}
+                onClick={() => act("use", { item: label, quantity }, "真好吃！")}
+              >
+                喂{label}
+              </button>
+            </div>
+          );
+        })}
+      <small>
+        {g.settings.disableDrops
+          ? "任务食物奖励已关闭。"
+          : "每天第 1、3 项审核通过送苹果，第 5 项送胡萝卜。必做达标送小蛋糕，每周自主打卡三天送豪华便当。"}
+        {!g.settings.disableFoodShop && "也可在下方伙伴商店购买食物。"}
+      </small>
+    </section>
+  );
+}
+export function PocketPartner({ g, childId, reload, openHouse }: any) {
+  const [open, setOpen] = useState(false);
+  const [feeding, setFeeding] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const pet = g.pets.find((p: any) => p.id === g.active);
+  const limited = g.settings.minutes > 0 && g.d.played >= g.settings.minutes;
+  useEffect(() => {
+    if (!open) {
+      setFeeding(false);
+      setNote("");
+    }
+  }, [open]);
+  useEffect(() => {
+    if (!open || limited || !g.settings.minutes) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden)
+        void post({ action: "minute", day: g.day })
+          .then(reload)
+          .catch(() => {});
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, [open, limited, g.day, g.settings.minutes]);
+  async function act(action: string, data: any, msg: string) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await post({ action, day: g.day, ...data });
+      setNote(msg);
+      setFeeding(false);
+    } catch (e) {
+      setNote((e as Error).message);
+    } finally {
+      try {
+        await reload();
+      } finally {
+        setBusy(false);
+      }
+    }
+  }
+  if (!pet || g.settings.off) return null;
+  return (
+    <FloatingPet
+      storageKey={"buddy-position:" + childId}
+      name={pet.name}
+      avatar={<Buddy g={g} />}
+      open={open}
+      onOpen={setOpen}
+    >
+      <header>
+        <strong>
+          {pet.name} · Lv.{pet.level}
+        </strong>
+        <small>亲密 {pet.bond}</small>
+        <button aria-label="关闭互动" onClick={() => setOpen(false)}>
+          ×
+        </button>
+      </header>
+      {limited ? (
+        <p>今天的互动时间到了，明天见！</p>
+      ) : (
+        <fieldset disabled={busy}>
+          <div className="pet-actions">
+            <button onClick={() => act("pat", {}, "它开心地蹭了蹭你的手！")}>摸摸它</button>
+            <button
+              aria-expanded={feeding}
+              onClick={() => {
+                setFeeding(!feeding);
+                setNote("");
+              }}
+            >
+              喂食
+            </button>
+            <button onClick={openHouse}>去家园</button>
+          </div>
+          {feeding && <FoodList g={g} pet={pet} act={act} />}
+        </fieldset>
+      )}
+      <div role="status">{busy ? "正在保存…" : note}</div>
+    </FloatingPet>
+  );
+}
 function House({ g, act }: { g: any; act: any }) {
   const [feeding, setFeeding] = useState(false);
   const feedsLeft = Math.max(0, (g.settings.feedLimit ?? 3) - (g.d.feeds || 0));
@@ -165,37 +282,7 @@ function House({ g, act }: { g: any; act: any }) {
               摸摸它
             </button>
           </div>
-          {feeding && (
-            <section className="food-list">
-              <strong>给{pet.name}喂食</strong>
-              {!feedsLeft ? <p>今天的喂食次数已用完</p> : !g.bondLeft && <p>今日亲密度已达上限</p>}
-              {g.shop
-                .filter((x: any) => x[2] === "食物")
-                .map(([label, , , , bond]: any) => {
-                  const quantity = g.items[label] || 0;
-                  const gain = Math.min(g.bondLeft, bond);
-                  return (
-                    <div key={label} className="grow-line">
-                      <span>
-                        {label} × {quantity} · 亲密 +{gain}
-                      </span>
-                      <button
-                        disabled={!quantity || !feedsLeft || !gain}
-                        onClick={() => act("use", { item: label, quantity }, "真好吃！")}
-                      >
-                        喂{label}
-                      </button>
-                    </div>
-                  );
-                })}
-              <small>
-                {g.settings.disableDrops
-                  ? "任务食物奖励已关闭。"
-                  : "每天第 1、3 项审核通过送苹果，第 5 项送胡萝卜。必做达标送小蛋糕，每周自主打卡三天送豪华便当。"}
-                {!g.settings.disableFoodShop && "也可在下方伙伴商店购买食物。"}
-              </small>
-            </section>
-          )}
+          {feeding && <FoodList g={g} pet={pet} act={act} />}
           <div className="actions">
             {g.pets.map((x: any) => (
               <button key={x.id} disabled={x.id === pet.id} onClick={() => act("switch", { kind: x.id })}>
@@ -496,7 +583,7 @@ function Diary({ g, dash, act, send, house }: any) {
     </>
   );
 }
-export function Growth({ dash, house, openHouse, reload, view = "home", setView }: any) {
+export function Growth({ dash, house, reload, view = "home", setView }: any) {
   const g = dash.growth,
     d = g.d;
   const [key, setKey] = useState(""),
@@ -690,16 +777,10 @@ export function Growth({ dash, house, openHouse, reload, view = "home", setView 
               <div className="grow-line">
                 <strong>{line(slots)}</strong>
                 <small>未完成 {slots.filter((x: any) => x.status === "未完成").length} 项</small>
-                {pet && <Buddy g={g} />}
               </div>
             ) : (
               <>
                 <div className="quick-row">
-                  {pet && (
-                    <button className="pet-link" aria-label="伙伴家园" onClick={openHouse}>
-                      <Buddy g={g} />
-                    </button>
-                  )}
                   {!g.settings.pauseGuide && (
                     <>
                       <div>
@@ -734,7 +815,6 @@ export function Growth({ dash, house, openHouse, reload, view = "home", setView 
                   </summary>
                   {!g.settings.pauseGuide && (
                     <div className="actions">
-
                       {!late && !!slots.length && (
                         <button
                           onClick={() => {

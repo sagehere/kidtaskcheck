@@ -1,4 +1,4 @@
-import { Growth } from "./Growth";
+import { Growth, PocketPartner } from "./Growth";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { Award, ClipboardCheck, PawPrint, Coins, Eye, EyeOff, Gift, Package, Pin, Star } from "lucide-react";
 import { Me, LedgerRow, LedgerResponse, WarehouseItem, REFRESH_INTERVAL_MS, DailyReview } from "./types/api";
@@ -646,7 +646,12 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
       <FeedbackToast message={message} error={error} onDismiss={() => { setMessage(""); setError(""); }} />
       {error && <div className="actions" style={{ justifyContent: "center", marginBottom: "0.5rem" }}><button className="secondary" onClick={() => void load()}>重试</button></div>}
 
-      {dash.growth && !round && ((activeTab==="tasks") || activeTab==="partner") && <Growth view={checkView} setView={setCheckView} key={me.id+dash.growth.day+activeTab} dash={dash} reload={reloadAfterGrowth} house={activeTab==="partner"&&!dash.growth.settings.off} openHouse={()=>setActiveTab("partner")}/>}
+      {activeTab !== "partner" && !ledgerOpen && dash.growth?.active && !dash.growth.settings.off && (
+        <PocketPartner key={me.id+dash.growth.day+dash.growth.active+activeTab}
+          g={dash.growth} childId={me.id} reload={reloadAfterGrowth}
+          openHouse={() => { setCheckView("home"); setRound(null); setActiveTab("partner"); }} />
+      )}
+      {dash.growth && !round && ((activeTab==="tasks") || activeTab==="partner") && <Growth view={checkView} setView={setCheckView} key={me.id+dash.growth.day+activeTab} dash={dash} reload={reloadAfterGrowth} house={activeTab==="partner"&&!dash.growth.settings.off}/>}
 {activeTab==="warehouse" &&       <section className="panel" style={{ marginTop: 16 }}>
         <div className="panel-title"><Award /><h2>成就墙</h2><small>已展示 {dash.achievements.length}/3</small></div>
         <div className="cards scroll-list">

@@ -6,7 +6,7 @@ with sync_playwright() as pw:
     b=pw.chromium.launch(executable_path='/usr/bin/chromium')
     errors=[]
     def login(width=360):
-        p=b.new_page(viewport={"width":width,"height":800}, reduced_motion="reduce")
+        p=b.new_page(viewport={"width":width,"height":800}, reduced_motion="reduce",has_touch=True)
         p.set_default_timeout(5000)
         p.on("pageerror",lambda err:errors.append(str(err)))
         p.add_init_script("""window.pushes=[];window.Notification=class {
@@ -79,6 +79,52 @@ with sync_playwright() as pw:
     p.reload()
     p.locator(".pet-link .buddy img").evaluate("img => img.decode()")
     g=p.locator('.growth')
+    pet=p.locator(".pet-link")
+    menu=p.locator(".pet-menu")
+    start=pet.bounding_box()
+    p.mouse.move(start["x"]+32,start["y"]+32)
+    p.mouse.down()
+    p.mouse.move(490,260,steps=8)
+    p.mouse.up()
+    expect(menu).to_have_count(0)
+    target=pet.bounding_box()
+    assert abs(target["x"]-458)<2, target
+    p.reload()
+    expect(pet).to_be_visible()
+    assert abs(pet.bounding_box()["x"]-target["x"])<2
+    pet.click()
+    menu.get_by_text("摸摸它").click()
+    expect(menu).to_contain_text("蹭了蹭")
+    p.keyboard.press("Escape")
+    expect(menu).to_have_count(0)
+    p.set_viewport_size(dict(width=360,height=800))
+    p.wait_for_timeout(150)
+    box=pet.bounding_box()
+    cdp=p.context.new_cdp_session(p)
+    def touch(event,x=0,y=0):
+        cdp.send("Input.dispatchTouchEvent",dict(type=event,touchPoints=[] if event=="touchEnd" else [dict(x=x,y=y)]))
+    touch("touchStart",box["x"]+30,box["y"]+30)
+    touch("touchMove",6,98)
+    touch("touchEnd")
+    expect(menu).to_have_count(0)
+    p.wait_for_timeout(120)
+    assert pet.bounding_box()["x"]<20,pet.bounding_box()
+    pet.tap()
+    menu.get_by_text("喂食",exact=True).click()
+    expect(menu.get_by_text("喂苹果")).to_be_enabled()
+    for w,h in [(360,800),(800,360),(1280,800)]:
+        p.set_viewport_size(dict(width=w,height=h))
+        p.wait_for_timeout(120)
+        for item in [pet,menu]:
+            box=item.bounding_box()
+            assert 0<=box['x']<=w-box['width']+1 and 0<=box['y']<=h-box['height']+1,box
+    menu.get_by_text("去家园").click()
+    expect(pet).to_have_count(0)
+    expect(p.locator(".habitat")).to_be_visible()
+    for tab in ["奖励","仓库","今日"]:
+        p.locator("nav:visible button").filter(has_text=tab).first.click()
+        expect(pet).to_be_visible()
+    print("Mouse and touch drag, tap, persistence, resize and actions OK")
     for width in (1280,768,360):
         p.set_viewport_size(dict(width=width,height=800))
         p.add_style_tag(content=".growth {font-size:125%}")
@@ -88,7 +134,7 @@ with sync_playwright() as pw:
         assert first and first["y"]+first["height"]<=800, (width,first)
     click("继续打卡 · 6 项")
     expect(g.get_by_text("朗读",exact=True)).to_be_visible()
-    expect(g.locator(".buddy")).to_have_css("animation-name","none")
+    expect(pet.locator(".buddy")).to_have_css("animation-name","none")
     for i in range(6):
         click("已完成，提交")
     expect(g).to_contain_text("已检查 12/12")

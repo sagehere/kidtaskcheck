@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { it, expect } from "vitest";
-import { Growth, GrowthReport } from "../src/Growth";
+import { Growth, GrowthReport, PocketPartner } from "../src/Growth";
 
 const render = (state: any = {}, overrides: any = {}) => {
   const growth = {
@@ -17,7 +17,7 @@ const render = (state: any = {}, overrides: any = {}) => {
     ...state,
   };
   const dash = { growth, rewards: [], tasks: [], ...overrides };
-  return renderToStaticMarkup(<Growth dash={dash} house={false} openHouse={() => {}} reload={() => {}} />);
+  return renderToStaticMarkup(<><Growth dash={dash} house={false} reload={() => {}} /><PocketPartner g={growth} childId="test" /></>);
 };
 it("C03 groups five equivalent reviews and excludes reversed ledger entries and spending", () => {
   const items = [
@@ -42,7 +42,7 @@ it("C01 E03 keeps the pet shortcut but moves wish and diary out of today", () =>
   );
   expect(html).not.toContain("44 分");
   expect(html).not.toContain("伙伴成长日记");
-  expect(html).toContain("伙伴家园");
+  expect(html).toContain("奶糖 · 伙伴互动");
 });
 it("E04 keeps missing observations separate and shows sources", () => {
   const stats = Array.from({ length: 7 }, (_, i) => ({
@@ -88,4 +88,13 @@ it("shows the correct companion artwork on both sides of every evolution thresho
       }
     }
   }
+});
+
+it("hides the floating companion until adoption and when disabled by the parent", () => {
+  expect(render()).not.toContain("pet-link");
+  expect(render({
+    active: "猫",
+    pets: [{ id: "猫", name: "奶糖", level: 1 }],
+    settings: { groups: {}, off: true },
+  })).not.toContain("pet-link");
 });

@@ -166,6 +166,7 @@ it("handles the 12 + 8 example with 18 approvals, 2 honest misses, and exactly 6
   expect(Object.keys(g.d.marks)).toHaveLength(2);
   expect(g.pets[0]).toMatchObject({ xp: 66, bond: 4 });
   expect(g.coins).toBe(42);
+  expect(g.items).toMatchObject({苹果:5,胡萝卜:1});
   expect(balance).toBe(36);
 });
 
@@ -275,8 +276,8 @@ it("D01 D02 D03 D04 D06 B03 buys, equips, isolates wear and limits only garden",
   await change({ action: "switch", kind: "猫" });
   expect((await g()).wear.头饰).toBe("星星帽");
   seed(1, 2);
-  await buy("苹果");
-  await use("苹果");
+  await buy("苹果",3);
+  await use("苹果",4);
   expect((await use("苹果")).ok).toBe(false);
   await settings({ minutes: 5 });
   for (let i = 0; i < 5; i++) await change({ action: "minute" });
@@ -478,4 +479,61 @@ it("E05 posted task earns XP on the submitting pet after switching", async () =>
   expect(state.pets[0].xp).toBe(403);
   expect(state.pets[1].xp).toBe(0);
   expect(state.events.filter((x: any) => x.event === "task:" + id)).toHaveLength(1);
+});
+
+it("limits feeding across pets independently of play, stock and purchases", async () => {
+  await adopt();
+  expect((await g()).items.苹果).toBe(3);
+  await change({action:"pat"});
+  const pair=await Promise.all([use("苹果",3),use("苹果",3)]);
+  expect(pair.filter(r=>r.ok)).toHaveLength(1);
+  expect((await g()).pets[0].bond).toBe(2);
+  seed(400);
+  await change({action:"adopt",kind:"狗",name:"小白"});
+  expect((await g()).items.苹果).toBe(2);
+  await settings({feedLimit:1, disableFoodShop:true});
+  expect((await use("苹果",2)).ok).toBe(false);
+  expect((await buy("苹果",2)).ok).toBe(false);
+  expect((await g()).items.苹果).toBe(2);
+  tick("2027-01-05");
+  await settings({disableFoodShop:false,caps:[100,30,1]});
+  expect((await buy("豪华便当")).ok).toBe(false);
+  expect((await buy("小蛋糕")).ok).toBe(true);
+  expect((await use("小蛋糕")).ok).toBe(true);
+  expect((await g()).pets.find((x:any)=>x.id==="狗").bond).toBe(1);
+  await settings({feedLimit:3});
+  expect((await use("苹果",2)).ok).toBe(false);
+  expect((await g()).items.苹果).toBe(2);
+});
+it("credits late approvals only once to the task day and respects disabled drops", async()=>{
+  await adopt();
+  env.DB.exec("UPDATE tasks SET is_required=0,period='daily'");
+  await submit({taskId:tasks[0].id});
+  const {id}=env.DB.dump("task_submissions")[0];
+  const original=day;
+  tick("2027-01-05");
+  await approve(id);
+  await approve(id);
+  expect((await g()).items.苹果).toBe(4);
+  expect((await g()).events.find((e:any)=>e.label==="获得苹果").day).toBe(original);
+  await settings({disableDrops:true});
+  await submit({taskId:tasks[0].id});
+  expect((await approve(env.DB.dump("task_submissions").at(-1).id))!.ok).toBe(true);
+  expect((await g()).items.苹果).toBe(4);
+});
+
+it("grants one cake per completed required day and one lunch per verified week", async () => {
+  await adopt();
+  env.DB.exec("UPDATE tasks SET period='daily',is_required=1,required_count=1");
+  for (const date of ["2027-01-04","2027-01-05","2027-01-06"]) {
+    tick(date);
+    for (const t of tasks) {
+      expect((await submit({taskId:t.id}))!.ok).toBe(true);
+      expect((await approve(env.DB.dump("task_submissions").at(-1).id))!.ok).toBe(true);
+    }
+    for (const action of ["start","finish"]) await change({action,value:"自己想起"});
+    expect((await change({action:"close"})).ok).toBe(true);
+    for (let i=0;i<2;i++) await change({action:"confirm",date,count:0},parent);
+  }
+  expect((await g()).items).toMatchObject({小蛋糕:3,豪华便当:1});
 });

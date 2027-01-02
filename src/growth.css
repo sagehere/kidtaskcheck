@@ -233,3 +233,43 @@
   place-items: center;
   font-size: 65cqw;
 }
+
+.hero-band.child.slim-header {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:8px;
+  padding:8px 14px;
+  min-height:0;
+  margin-bottom:8px;
+}
+.slim-header h1, .slim-header .metric.large strong { font-size:1.1rem; margin:0 }
+.hero-band.slim-header .metric.large {
+  margin-left:auto;
+  display:flex;
+  width:auto;
+  min-height:0;
+  padding:6px 10px;
+}
+.slim-header .ai-greeting {
+  flex:1 1 120px;
+  overflow:hidden;
+  white-space:nowrap;
+  text-overflow:ellipsis;
+  margin:0;
+}
+.panel.quick-check {padding:8px 12px; margin:8px 0}
+.quick-check fieldset {gap:4px}
+.quick-check details {padding:2px 0}
+.quick-row {display:flex; flex-wrap:wrap; align-items:center; gap:8px}
+.quick-row > div {flex:1; min-width:84px}
+.quick-row progress {display:block; width:100%; height:7px; margin-top:4px}
+.quick-row small {flex-basis:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.growth .quick-row .pet-link {padding:0; min-width:44px}
+.growth .quick-row .pet-link .buddy {width:42px; height:42px}
+.food-list {background:#eff7f3; padding:12px; border-radius:16px}
+.task-wall-title select {width:auto; min-height:38px}
+@media (max-width:560px) {
+  .task-wall-title .task-wall-sort-hint {display:none}
+  .quick-row .primary {padding:8px; font-size:.9rem}
+}

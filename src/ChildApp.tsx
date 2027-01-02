@@ -67,6 +67,10 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
+  const [checkView, setCheckView] = useState("home");
+  const focused = checkView !== "home";
+  useEffect(() => { setCheckView("home"); }, [dash?.growth?.day]);
+  const [wallFilter, filterWall] = useState("全部");
   const [activeTab, setActiveTab] = useState<"tasks" | "partner" | "rewards" | "warehouse">("tasks");
   useEffect(() => { try { localStorage.removeItem("task-wall-schedule:" + me.id); } catch { /* Storage disabled */ } }, [me.id]);
   const [taskOrderIds, setTaskOrderIds] = useState<string[]>([]);
@@ -421,9 +425,9 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const taskRows = dash.tasks || [];
   const taskSets = dash.taskSets || [];
   const rewardRows = dash.rewards || [];
-  const pinnedTask = taskRows.find((task: any) => task.isPinned);
-  const pinnedReward = rewardRows.find((reward: any) => reward.isPinned);
-  const pinnedCount = Number(Boolean(pinnedTask)) + Number(Boolean(pinnedReward));
+
+  const pinnedReward = activeTab==="rewards" && rewardRows.find((reward: any) => reward.isPinned);
+
   const taskOrderRanks = new Map(taskOrderIds.map((taskId, index) => [taskId, index]));
   const sortedTasks = [...taskRows].sort((a: any, b: any) => {
     const required = Number(b.is_required || 0) - Number(a.is_required || 0);
@@ -431,6 +435,8 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
     return (taskOrderRanks.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (taskOrderRanks.get(b.id) ?? Number.MAX_SAFE_INTEGER);
   });
   const taskOrderKey = taskRows.map((task: any) => task.id + ":" + (task.wallSortOrder ?? "")).join("|");
+  const visibleTasks = sortedTasks.filter((t:any)=>wallFilter==="全部" || (wallFilter==="待打卡" ? t.canSubmit : t.submissionStatus===(wallFilter==="待审核"?"pending":"approved")));
+  const pinnedTask = activeTab === "tasks" && visibleTasks.find((task: any) => task.isPinned);
   const groupedTaskIds = new Set(taskSets.flatMap((set: any) => set.taskIds || []));
   const taskById = new Map(taskRows.map((task: any) => [task.id, task]));
   const currentTask = round?.ids.map((id) => taskById.get(id)).find(Boolean) as any;
@@ -621,14 +627,13 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
         { value: "warehouse", label: "仓库", icon: <Package /> },
       ]}
       activeNavigation={activeTab}
-      onNavigate={(value) => {if(value!=="tasks")setRound(null);setActiveTab(value as typeof activeTab)}}
+      onNavigate={(value) => {if(value!=="tasks")setRound(null);setCheckView("home");setActiveTab(value as typeof activeTab)}}
     >
-      <section className="hero-band child">
+      {!focused && <section className="hero-band child slim-header">
         <div>
-          <p>孩子面板</p>
           <h1>{me.displayName}</h1>
         </div>
-        {dash.aiGreeting && !(activeTab==="tasks" && dash.growth?.active && dash.growth.settings.ai && !dash.growth.settings.off)
+        {dash.aiGreeting
           ? <p className="ai-greeting">{dash.aiGreeting}{dash.aiRefreshPending ? ` · ${dash.aiGreetingDate || ""} 等待更新` : ""}</p>
           : dash.aiRefreshPending ? <p className="ai-greeting muted">AI 寄语等待更新</p> : null
         }
@@ -637,12 +642,12 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           <strong>{dash.balance}</strong>
           <span>积分</span>
         </button>
-      </section>
+      </section>}
       <FeedbackToast message={message} error={error} onDismiss={() => { setMessage(""); setError(""); }} />
       {error && <div className="actions" style={{ justifyContent: "center", marginBottom: "0.5rem" }}><button className="secondary" onClick={() => void load()}>重试</button></div>}
 
-      {dash.growth && !round && ((activeTab==="tasks"&&!dash.growth.settings.pauseGuide) || activeTab==="partner") && <Growth key={me.id+dash.growth.day+activeTab} dash={dash} reload={reloadAfterGrowth} house={activeTab==="partner"&&!dash.growth.settings.off} openHouse={()=>setActiveTab("partner")}/>}
-      <section className="panel" style={{ marginTop: 16 }}>
+      {dash.growth && !round && ((activeTab==="tasks") || activeTab==="partner") && <Growth view={checkView} setView={setCheckView} key={me.id+dash.growth.day+activeTab} dash={dash} reload={reloadAfterGrowth} house={activeTab==="partner"&&!dash.growth.settings.off} openHouse={()=>setActiveTab("partner")}/>}
+{activeTab==="warehouse" &&       <section className="panel" style={{ marginTop: 16 }}>
         <div className="panel-title"><Award /><h2>成就墙</h2><small>已展示 {dash.achievements.length}/3</small></div>
         <div className="cards scroll-list">
           {dash.achievements.length ? dash.achievements.map((item: any) => (
@@ -656,10 +661,10 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
             </article>
           )) : <Empty text="完成任务后会解锁称号" />}
         </div>
-      </section>
+      </section>}
 
-      {pinnedCount > 0 && !round && (
-        <section className={`pinned-strip ${pinnedCount === 1 ? "is-single" : "is-pair"}`} aria-label="置顶任务和奖励">
+      {(pinnedTask || pinnedReward) && !round && !focused && (
+        <section className="pinned-strip is-single" aria-label="置顶任务和奖励">
           {pinnedTask && (
             <div className="pinned-slot">
               <div className="pinned-slot-title"><ClipboardCheck size={18} /><span>置顶任务</span></div>
@@ -668,25 +673,32 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
           )}
           {pinnedReward && (
             <div className="pinned-slot">
-              <div className="pinned-slot-title"><Gift size={18} /><span>置顶奖励</span></div>
+              <div className="pinned-slot-title"><Gift size={18} /><span>我的心愿</span></div>
+
               {renderRewardCard(pinnedReward, true)}
             </div>
           )}
         </section>
       )}
 
-      {activeTab === "tasks" && (
+      {activeTab==="rewards" && dash.growth?.unavailableWish && <p>之前的心愿暂不可用，可重新固定。</p>}
+      {activeTab === "tasks" && !focused && (
         <div className="grid">
           <section className="panel child-panel">
             <div className="panel-title task-wall-title">
+              {!round && <select aria-label="任务状态" value={wallFilter} onChange={e=>filterWall(e.target.value)}>
+                {["全部","待打卡","待审核","已完成"].map(x=><option key={x}>{x}</option>)}
+              </select>}
               <ClipboardCheck /><h2>任务墙</h2>{!round && <small className="task-wall-sort-hint">长按或用按钮排序</small>}
+              {!round && dash.growth && !dash.growth.settings.pauseGuide &&
+                <button className="secondary" onClick={()=>setCheckView("list")}>紧凑清单</button>}
               {typeof speechSynthesis !== "undefined" && (
                 <label className="toggle">
                   <input type="checkbox" checked={readTitles} onChange={(e) => setReadTitles(e.target.checked)} />
                   <span>朗读按钮</span>
                 </label>
               )}
-              {!round && <button id="start-round" className="secondary" disabled={!sortedTasks.some((t) => t.canSubmit)} onClick={startRound}>逐项打卡</button>}
+              {!round && (!dash.growth || dash.growth.settings.pauseGuide) && <button id="start-round" className="secondary" disabled={!sortedTasks.some((t) => t.canSubmit)} onClick={startRound}>逐项打卡</button>}
             </div>
             {round ? (
               <section className="stack round-view">
@@ -701,7 +713,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
             ) : (
               <div className="child-tab-list stack">
                 {taskSets.map((set: any) => {
-                  const members = sortedTasks.filter((task: any) => task.taskSetId === set.id);
+                  const members = visibleTasks.filter((task: any) => task.taskSetId === set.id);
                   if (!members.length) return null;
                   const progress = set.progress || {};
                   const done = Number(progress.completed || 0);
@@ -739,19 +751,19 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
                     </section>
                   );
                 })}
-                {sortedTasks.filter((task: any) => !groupedTaskIds.has(task.id)).length ? (
+                {visibleTasks.filter((task: any) => !groupedTaskIds.has(task.id)).length ? (
                   <section className="wall-grid">
-                    {sortedTasks.filter((task: any) => !groupedTaskIds.has(task.id)).map((task: any) => renderTaskCard(task, false, "ungrouped"))}
+                    {visibleTasks.filter((task: any) => !groupedTaskIds.has(task.id)).map((task: any) => renderTaskCard(task, false, "ungrouped"))}
                   </section>
                 ) : null}
-                {!sortedTasks.length && <Empty text="暂无任务" />}
+                {!visibleTasks.length && <Empty text="暂无任务" />}
               </div>
             )}
           </section>
         </div>
       )}
 
-      {activeTab === "tasks" && !round && (
+      {activeTab === "tasks" && !round && !focused && (
         <section className="panel stack" style={{ marginTop: 16 }}>
           <div className="panel-title compact-title"><Star size={18} /><h2>我的每周进步</h2></div>
           <label className="field">
@@ -829,7 +841,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
 
       {ledgerOpen && <LedgerModal historyIncomplete={historyIncomplete} title="我的积分清单" rows={ledger} onClose={() => setLedgerOpen(false)} />}
 
-      {dailyReview && activeTab==="tasks" && (
+      {dailyReview && !focused && activeTab==="tasks" && (
         <details className="panel"><summary>昨日表现回顾</summary>
           <section className="panel daily-review-modal">
             <div className="panel-title daily-review-title"><Star /><div><h2>昨日表现回顾</h2><small>{dailyReview.reviewDate} · {dailyReview.timezoneLabel}</small></div></div>

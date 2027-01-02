@@ -3,7 +3,10 @@ import { body, fail, ok, nowIso, localTimeText, timezoneOffsetMinutes, requireRo
 import { leaveDays } from "./leave.js";
 
 const shop = [
-  ["苹果", 2, "食物"],
+  ["苹果", 2, "食物", null, 1],
+  ["胡萝卜", 5, "食物", null, 2],
+  ["小蛋糕", 10, "食物", null, 3],
+  ["豪华便当", null, "食物", null, 5],
   ["小球", 10, "玩具"],
   ["星星帽", 20, "头饰"],
   ["花环", 25, "头饰"],
@@ -61,7 +64,7 @@ async function award(q, s, day, key, label, values, pet = s.active, bonus = fals
   const result = values.map((v, i) =>
     bonus ? v : Math.max(0, Math.min(v, s.settings.caps[i] - [t.xp, t.coins, t.bond][i])),
   );
-  await q(
+  const inserted = await q(
     "INSERT OR IGNORE INTO growth_events VALUES(?,?,?,?,?,?,?,?,?,?)",
     bonus ? "extra:" + key : key,
     day,
@@ -70,6 +73,17 @@ async function award(q, s, day, key, label, values, pet = s.active, bonus = fals
     label,
     nowIso(),
   ).run();
+  return inserted.meta.changes > 0;
+}
+
+async function dropFood(q, s, day, key, food, pet) {
+  if (s.settings.disableDrops) return;
+  if (await award(q, s, day, "food:" + key, "获得" + food, [0, 0, 0], pet, true))
+    s.items[food] = (s.items[food] || 0) + 1;
+}
+async function remainingBond(q, s, day) {
+  const earned = await totals(q, "AND day=? AND event NOT LIKE 'extra:%' AND coins>=0", day);
+  return Math.max(0, s.settings.caps[2] - earned.bond);
 }
 function times(settings, day) {
   if (settings.override === day) return [settings.startToday, settings.endToday];
@@ -125,8 +139,13 @@ export async function approvedGrowth(env, sub) {
   ).first();
   if (!meta?.pet) return;
   const s = await profile(q);
-  await award(q, s, meta.day, "task:" + sub.id, sub.title, [3, 1, 0], meta.pet);
-  const offset = await timezoneOffsetMinutes(env);
+  if (!(await award(q, s, meta.day, "task:" + sub.id, sub.title, [3, 1, 0], meta.pet))) return;
+  const { n } = await q(
+    "SELECT count(*) n FROM growth_events WHERE parent_id=? AND child_id=? AND day=? AND event LIKE 'task:%'",
+    meta.day,
+  ).first();
+  if ([1, 3, 5].includes(n))
+    await dropFood(q, s, meta.day, meta.day + ":" + n, n === 5 ? "胡萝卜" : "苹果", meta.pet);
   const required = (
     await env.DB.prepare(
       `SELECT t.id,t.required_count,t.enabled_weekdays,
@@ -135,9 +154,11 @@ export async function approvedGrowth(env, sub) {
     )
       .bind(meta.day, sub.parent_id, sub.child_id)
       .all()
-  ).results.filter((t) => isWeekdayAllowed(t.enabled_weekdays, sub.submitted_at, offset));
+  ).results.filter((t) => isWeekdayAllowed(t.enabled_weekdays, meta.day + "T12:00:00Z", 0));
   if (required.length && required.every((t) => t.n >= Number(t.required_count || 1)))
-    await award(q, s, meta.day, "all:" + meta.day, "必做达标", [10, 3, 2], meta.pet);
+    if (await award(q, s, meta.day, "all:" + meta.day, "必做达标", [10, 3, 2], meta.pet))
+      await dropFood(q, s, meta.day, "all:" + meta.day, "小蛋糕", meta.pet);
+  await save(q, s);
 }
 async function context(env, p, c, source = {}) {
   const offset = source.offset ?? (await timezoneOffsetMinutes(env)),
@@ -280,6 +301,7 @@ export async function growthView(env, p, c, source = {}) {
   ].map(([name, progress, goal]) => ({ name, progress: Math.min(goal, progress), goal }));
   return {
     ...s,
+    bondLeft: s.active ? await remainingBond(q, s, day) : 0,
     stats,
     badges,
     inactive,
@@ -314,8 +336,8 @@ async function finish(ctx, round) {
   for (const slot of list) {
     const task = tasks.find((t) => t.id === slot.id);
     const used =
-      counts.find((x) => x.task_id === slot.id && x.period_key === periodKey(task.period, nowIso(), offset))?.n ||
-      0;
+      counts.find((x) => x.task_id === slot.id && x.period_key === periodKey(task.period, nowIso(), offset))
+        ?.n || 0;
     if (slot.i < used) continue;
     const mark = d.marks[slot.key];
     check(round === "close" ? ["未完成", "家长跟进"].includes(mark) : mark, "还有任务需要确认");
@@ -383,10 +405,15 @@ async function parentAction(ctx, b) {
         .filter((t) => t.period !== "daily")
         .map((t) => [
           t.id,
-          [0, 1, 2, 3, 4, 5, 6].filter((i) => Array.isArray(v.schedule?.[t.id]) && v.schedule[t.id].includes(i)),
+          [0, 1, 2, 3, 4, 5, 6].filter(
+            (i) => Array.isArray(v.schedule?.[t.id]) && v.schedule[t.id].includes(i),
+          ),
         ]),
     );
     s.settings = {
+      disableDrops: !!v.disableDrops,
+      disableFoodShop: !!v.disableFoodShop,
+      feedLimit: [0, 1, 2, 3, 4, 5].includes(v.feedLimit) ? v.feedLimit : 3,
       pauseGuide: !!v.pauseGuide,
       pauseMakeup: !!v.pauseMakeup,
       schedule,
@@ -420,7 +447,8 @@ async function parentAction(ctx, b) {
       await award(q, s, b.date, "auto" + b.date, "自主打卡", [5, 3, 3], log.pet);
       const week = (x) => periodKey("weekly", x + "T12:00:00Z", 0);
       if (Object.keys(s.days).filter((x) => s.days[x].auto && week(x) === week(b.date)).length >= 3)
-        await award(q, s, b.date, "week" + week(b.date), "本周自主三天", [20, 10, 5], log.pet, true);
+        if (await award(q, s, b.date, "week" + week(b.date), "本周自主三天", [20, 10, 5], log.pet, true))
+          await dropFood(q, s, b.date, "week:" + week(b.date), "豪华便当", log.pet);
     }
   } else {
     const plan = s.plans.find((x) => x.id === b.id);
@@ -458,7 +486,13 @@ async function childAction(ctx, b) {
       b.period,
     ).first();
     check(row && clean(b.note), "仅能更正待审核的提交");
-    await q("INSERT OR IGNORE INTO growth_submissions VALUES (?,?,?,?,?,?,0,'')", row.id, day, nowIso(), "").run();
+    await q(
+      "INSERT OR IGNORE INTO growth_submissions VALUES (?,?,?,?,?,?,0,'')",
+      row.id,
+      day,
+      nowIso(),
+      "",
+    ).run();
     await ctx.env.DB.prepare(
       "UPDATE growth_submissions SET detail=? WHERE parent_id=? AND child_id=? AND submission=?",
     )
@@ -479,7 +513,8 @@ async function childAction(ctx, b) {
       .run();
   } else if (a === "mark") {
     check(
-      slots.some((x) => x.key === b.key) && ["稍后做", "没做", "求助", "未完成", "家长跟进", ""].includes(b.mark),
+      slots.some((x) => x.key === b.key) &&
+        ["稍后做", "没做", "求助", "未完成", "家长跟进", ""].includes(b.mark),
     );
     d.marks[b.key] = b.mark;
     if (!["未完成", "家长跟进"].includes(b.mark)) d.close = false;
@@ -564,6 +599,7 @@ async function childAction(ctx, b) {
       s.active = b.kind;
       d.pet = s.active;
       s.pets.push({ id: s.active, name: clean(b.name, 12), since: day });
+      if (s.pets.length === 1) s.items.苹果 = (s.items.苹果 || 0) + 3;
       await award(q, s, day, "gift", "相遇礼包", [0, 20, 0], s.active, true);
     } else {
       check(pet);
@@ -604,6 +640,7 @@ async function childAction(ctx, b) {
         const [name, cost, type, species] = item;
         check(!species || species === pet.id, "需要切换到" + species + "伙伴");
         if (a === "buy") {
+          check(cost !== null && !(type === "食物" && s.settings.disableFoodShop), "该食物不可购买");
           check(!s.items[name] || type === "食物", "已拥有");
           check((await totals(q)).coins >= cost, "星星币不足");
           check(Number(b.quantity) === (s.items[name] || 0));
@@ -613,10 +650,15 @@ async function childAction(ctx, b) {
           check(a === "use" && s.items[name] > 0);
           if (type === "食物") {
             check(b.quantity === s.items[name], "食物数量已变化");
+            const feeds = d.feeds || 0;
+            check(feeds < (s.settings.feedLimit ?? 3), "今天的喂食次数已用完");
+            const gain = Math.min(item[4], await remainingBond(q, s, day));
+            check(gain > 0, "今日亲密度已达上限");
+            check(await award(q, s, day, "feed:" + day + ":" + feeds, "喂食" + name, [0, 0, gain]));
+            d.feeds = feeds + 1;
             s.items[name]--;
           } else s.wear[type] = s.wear[type] === name ? "" : name;
-          if (slots.length && ["食物", "玩具"].includes(type))
-            await award(q, s, day, "pat" + day, "互动", [0, 0, 1]);
+          if (slots.length && type === "玩具") await award(q, s, day, "pat" + day, "互动", [0, 0, 1]);
         }
       }
     }
@@ -670,7 +712,10 @@ async function growthReport(q, s, day, offset, leave, makeups) {
     const issues = new Map(
       losses
         .filter((x) => periodKey("daily", x.stamp, offset) === date)
-        .map((x) => [(x.source_type === "criticism" ? "feedback:" : "task:") + (x.source_id || x.note), x.id]),
+        .map((x) => [
+          (x.source_type === "criticism" ? "feedback:" : "task:") + (x.source_id || x.note),
+          x.id,
+        ]),
     );
     submissions
       .filter((x) => x.day === date && x.status === "rejected")
@@ -711,7 +756,8 @@ export async function reopenGrowth(env, sub) {
     "SELECT day,makeup FROM growth_submissions WHERE parent_id=? AND child_id=? AND submission=?",
     sub.id,
   ).first();
-  if (!meta || meta.makeup || meta.day !== periodKey("daily", nowIso(), await timezoneOffsetMinutes(env))) return;
+  if (!meta || meta.makeup || meta.day !== periodKey("daily", nowIso(), await timezoneOffsetMinutes(env)))
+    return;
   const s = await profile(q),
     d = s.days[meta.day];
   if (!d?.close) return;

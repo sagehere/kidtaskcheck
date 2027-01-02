@@ -795,19 +795,6 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
             ))}
           </div>
 
-          {dashboard.children?.map((child: Child)=><FamilyGrowth child={child} key={child.id}/>)}
-          {dashboard.helpRequests?.length > 0 && (
-            <section className="panel stack" style={{ marginTop: 16 }}>
-              <div className="panel-title"><MessageSquare /><h2>孩子求助</h2></div>
-              {dashboard.helpRequests.map((h: any) => (
-                <article className="row" key={h.id}>
-                  <div><strong>{h.display_name} · {h.title}</strong><span>{h.reason}</span></div>
-                  <button className="secondary" onClick={() => run(() => api("/tasks/help/" + h.id, { method: "PATCH", body: "{}" }), "已通知孩子")}>确认收到</button>
-                </article>
-              ))}
-            </section>
-          )}
-
           <div className="grid two">
             <ReviewPanel
               target={reviewTarget}
@@ -821,6 +808,19 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
             <RedemptionPanel items={dashboard.pendingRedemptions || []} onFinish={finishRedemption} />
           </div>
 
+          {dashboard.helpRequests?.length > 0 && (
+            <section className="panel stack" style={{ marginTop: 16 }}>
+              <div className="panel-title"><MessageSquare /><h2>孩子求助</h2></div>
+              {dashboard.helpRequests.map((h: any) => (
+                <article className="row" key={h.id}>
+                  <div><strong>{h.display_name} · {h.title}</strong><span>{h.reason}</span></div>
+                  <button className="secondary" onClick={() => run(() => api("/tasks/help/" + h.id, { method: "PATCH", body: "{}" }), "已通知孩子")}>确认收到</button>
+                </article>
+              ))}
+            </section>
+          )}
+
+          {dashboard.children?.map((child: Child)=><FamilyGrowth mode="pending" child={child} key={child.id+":"+(child.growthPending ?? 0)}/>)}
           <PraiseCriticismPanel
             children={children}
             templates={feedbackTemplates.filter((item) => item.is_active !== 0)}
@@ -872,6 +872,7 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
                     <button className="secondary" onClick={() => void refundChildReward(child)}>退款</button>
                     <button className="secondary" onClick={() => void openFeedbackRecall(child)}>撤回反馈</button>
                   </div>
+                  <FamilyGrowth mode="report" child={child} />
                 </article>
               )) : <Empty text="请先在家庭中创建孩子账号" />}
             </div>

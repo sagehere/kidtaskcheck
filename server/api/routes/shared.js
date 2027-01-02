@@ -202,7 +202,13 @@ WHERE pl.id=? AND pl.parent_id=? AND c.parent_id=? AND pl.source_type IN ('prais
     if (path === "/dashboard/parent" && method === "GET") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);
         await Promise.all([ensureRequiredTaskSchema(env), ensureTaskSetSchema(env), ensureTrial(env)]);
-        const children = (await env.DB.prepare("SELECT id, display_name FROM children WHERE parent_id=? AND deleted_at IS NULL").bind(a.id).all()).results;
+        // Only fetch full growth detail when the parent opens a pending item.
+        const children = (await env.DB.prepare(`SELECT c.id,c.display_name,
+          (SELECT count(*) FROM json_each(g.state,'$.plans') WHERE json_extract(value,'$.state')='待核实')
+          + (SELECT count(*) FROM json_each(g.state,'$.days')
+             WHERE json_extract(value,'$.close') AND json_extract(value,'$.count') IS NULL) AS growthPending
+          FROM children c LEFT JOIN growth_profiles g ON g.child_id=c.id AND g.parent_id=c.parent_id
+          WHERE c.parent_id=? AND c.deleted_at IS NULL`).bind(a.id).all()).results;
         const childIds = children.map((child) => child.id);
         const balances = await balancesForChildren(env, childIds);
         const offset = await timezoneOffsetMinutes(env);

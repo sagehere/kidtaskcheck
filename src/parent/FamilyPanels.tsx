@@ -1,3 +1,4 @@
+import { FamilyGrowth } from "../Growth";
 import { useState } from "react";
 import { Plus, Printer, RotateCcw, Trash2, Users } from "lucide-react";
 import { Child, FeedbackEvent, WarehouseItem } from "../types/api";
@@ -42,7 +43,7 @@ export function ChildManager({
       <div className="panel-title"><Users /><h2>孩子账号管理</h2></div>
       <div className="list">
         {children.length ? children.map((child) => (
-          <article className="row" key={child.id}>
+          <article className="stack" key={child.id}>
             <div>
               <strong>{child.display_name}</strong>
               <span>{child.username} · {child.status === "active" ? "启用" : "停用"} · 昨日回顾：{child.daily_review_enabled === 0 ? "关闭" : "开启"}</span>
@@ -55,6 +56,7 @@ export function ChildManager({
               <button className="secondary" onClick={() => onToggle(child)}>{child.status === "active" ? "停用" : "启用"}</button>
               <button className="icon danger" title="归档" onClick={() => onDelete(child)}><Trash2 size={18} /></button>
             </div>
+            <FamilyGrowth child={child} mode="settings" />
           </article>
         )) : <Empty text="暂无孩子账号" />}
       </div>

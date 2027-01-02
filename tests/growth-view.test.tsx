@@ -26,7 +26,7 @@ it("C03 groups five equivalent reviews and excludes reversed ledger entries and 
     { amount: -3, source_type: "reward", sourceLabel: "兑换" },
   ];
   const html = render(
-    {},
+    {settings:{off:true,groups:{}}},
     {
       dailyReview: { items },
       tasks: Array.from({ length: 5 }, () => ({ title: "阅读", submissionStatus: "rejected" })),
@@ -35,13 +35,14 @@ it("C03 groups five equivalent reviews and excludes reversed ledger entries and 
   expect(html).toContain("建议复盘 · 阅读</p>");
   for (const label of ["冲回", "已撤销", "兑换"]) expect(html).not.toContain(label);
 });
-it("C01 E03 uses balance and a local greeting on missing AI", () => {
+it("C01 E03 keeps the pet shortcut but moves wish and diary out of today", () => {
   const html = render(
     { active: "猫", pets: [{ id: "猫", name: "奶糖", level: 1 }], settings: { ai: true, groups: {} }, wear: {} },
     { rewards: [{ title: "周末", cost_points: 200, isPinned: true }], balance: 156 },
   );
-  expect(html).toContain("44 分");
-  expect(html).toContain("辛苦了");
+  expect(html).not.toContain("44 分");
+  expect(html).not.toContain("伙伴成长日记");
+  expect(html).toContain("伙伴家园");
 });
 it("E04 keeps missing observations separate and shows sources", () => {
   const stats = Array.from({ length: 7 }, (_, i) => ({

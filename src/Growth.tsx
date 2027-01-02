@@ -10,12 +10,72 @@ const levels = [1, 6, 16, 31, 51, 81];
 const stageFor = (level = 1) => levels.slice(1).filter((start) => level >= start).length;
 // Head positions in the square display area, in percent, from baby to legendary.
 const species = {
-  猫: { file: "cat", heads: [[62, 21], [45, 36], [39, 33], [71, 16], [76, 22], [82, 27]] },
-  狗: { file: "dog", heads: [[50, 9], [63, 8], [71, 8], [70, 8], [69, 14], [70, 19]] },
-  兔: { file: "rabbit", heads: [[54, 21], [71, 20], [76, 19], [63, 24], [75, 22], [76, 28]] },
-  狐: { file: "fox", heads: [[61, 22], [67, 21], [78, 18], [80, 20], [80, 25], [77, 28]] },
-  熊猫: { file: "panda", heads: [[49, 19], [43, 26], [53, 10], [38, 12], [50, 17], [54, 28]] },
-  龙: { file: "dragon", heads: [[64, 16], [72, 19], [71, 19], [72, 18], [75, 20], [79, 22]] },
+  猫: {
+    file: "cat",
+    heads: [
+      [62, 21],
+      [45, 36],
+      [39, 33],
+      [71, 16],
+      [76, 22],
+      [82, 27],
+    ],
+  },
+  狗: {
+    file: "dog",
+    heads: [
+      [50, 9],
+      [63, 8],
+      [71, 8],
+      [70, 8],
+      [69, 14],
+      [70, 19],
+    ],
+  },
+  兔: {
+    file: "rabbit",
+    heads: [
+      [54, 21],
+      [71, 20],
+      [76, 19],
+      [63, 24],
+      [75, 22],
+      [76, 28],
+    ],
+  },
+  狐: {
+    file: "fox",
+    heads: [
+      [61, 22],
+      [67, 21],
+      [78, 18],
+      [80, 20],
+      [80, 25],
+      [77, 28],
+    ],
+  },
+  熊猫: {
+    file: "panda",
+    heads: [
+      [49, 19],
+      [43, 26],
+      [53, 10],
+      [38, 12],
+      [50, 17],
+      [54, 28],
+    ],
+  },
+  龙: {
+    file: "dragon",
+    heads: [
+      [64, 16],
+      [72, 19],
+      [71, 19],
+      [72, 18],
+      [75, 20],
+      [79, 22],
+    ],
+  },
 };
 const fallback = { 猫: "🐱", 狗: "🐶", 兔: "🐰", 狐: "🦊", 熊猫: "🐼", 龙: "🐲" };
 const animals = Object.keys(species) as (keyof typeof species)[];
@@ -32,7 +92,9 @@ function Buddy({ g, kind = g.active, level }: { g: any; kind?: keyof typeof spec
   return (
     <span className={g.settings.still ? "buddy still" : "buddy"}>
       {failed === src ? (
-        <span className="buddy-fallback" role="img" aria-label={label}>{fallback[kind]}</span>
+        <span className="buddy-fallback" role="img" aria-label={label}>
+          {fallback[kind]}
+        </span>
       ) : (
         <img key={src} src={src} alt={label} onError={() => setFailed(src)} />
       )}
@@ -57,6 +119,8 @@ function History({ g }: { g: any }) {
   );
 }
 function House({ g, act }: { g: any; act: any }) {
+  const [feeding, setFeeding] = useState(false);
+  const feedsLeft = Math.max(0, (g.settings.feedLimit ?? 3) - (g.d.feeds || 0));
   const [kind, setKind] = useState("猫"),
     [name, setName] = useState(""),
     [preview, setPreview] = useState("");
@@ -83,15 +147,55 @@ function House({ g, act }: { g: any; act: any }) {
               </span>
             </div>
             <h2>
-              {pet.name} · Lv.{pet.level} · {stages[stageFor(pet.level)]}{pet.path && " · " + pet.path}
+              {pet.name} · Lv.{pet.level} · {stages[stageFor(pet.level)]}
+              {pet.path && " · " + pet.path}
             </h2>
+            {g.settings.ai && (
+              <p>
+                {pet.name} · {g.greeting || "今天也辛苦了！"}
+              </p>
+            )}
             <p>
               经验 {pet.xp} {pet.level < 100 && " / " + 4 * pet.level ** 2}　亲密 {pet.bond}　星星币 {g.coins}
             </p>
+            <button aria-expanded={feeding} onClick={() => setFeeding(!feeding)}>
+              喂食 · 剩 {feedsLeft} 次
+            </button>{" "}
             <button type="button" onClick={() => act("pat", {}, "它开心地蹭了蹭你的手！")}>
               摸摸它
             </button>
           </div>
+          {feeding && (
+            <section className="food-list">
+              <strong>给{pet.name}喂食</strong>
+              {!feedsLeft ? <p>今天的喂食次数已用完</p> : !g.bondLeft && <p>今日亲密度已达上限</p>}
+              {g.shop
+                .filter((x: any) => x[2] === "食物")
+                .map(([label, , , , bond]: any) => {
+                  const quantity = g.items[label] || 0;
+                  const gain = Math.min(g.bondLeft, bond);
+                  return (
+                    <div key={label} className="grow-line">
+                      <span>
+                        {label} × {quantity} · 亲密 +{gain}
+                      </span>
+                      <button
+                        disabled={!quantity || !feedsLeft || !gain}
+                        onClick={() => act("use", { item: label, quantity }, "真好吃！")}
+                      >
+                        喂{label}
+                      </button>
+                    </div>
+                  );
+                })}
+              <small>
+                {g.settings.disableDrops
+                  ? "任务食物奖励已关闭。"
+                  : "每天第 1、3 项审核通过送苹果，第 5 项送胡萝卜。必做达标送小蛋糕，每周自主打卡三天送豪华便当。"}
+                {!g.settings.disableFoodShop && "也可在下方伙伴商店购买食物。"}
+              </small>
+            </section>
+          )}
           <div className="actions">
             {g.pets.map((x: any) => (
               <button key={x.id} disabled={x.id === pet.id} onClick={() => act("switch", { kind: x.id })}>
@@ -141,23 +245,17 @@ function House({ g, act }: { g: any; act: any }) {
             {g.shop.map(([label, cost, type, species]: any) => (
               <div className="grow-line" key={label}>
                 <span>
-                  {label} · {cost} 币　已拥有 {g.items[label] || 0}
+                  {label} · {cost === null ? "奖励限定" : cost + " 币"}　已拥有 {g.items[label] || 0}
                 </span>
                 {species && pet.id !== species && <small>仅适合{species}伙伴</small>}
-                {(!species || pet.id === species) && (!g.items[label] || type === "食物") && (
-                  <button onClick={() => setPreview(label)}>查看</button>
-                )}
-                {(!species || pet.id === species) && !!g.items[label] && (
-                  <button
-                    onClick={() =>
-                      act(
-                        "use",
-                        { item: label, quantity: g.items[label] },
-                        type === "食物" ? "真好吃！" : "搭配已更新",
-                      )
-                    }
-                  >
-                    {type === "食物" ? "喂食" : g.wear[type] === label ? "收起" : "使用"}
+                {(!species || pet.id === species) &&
+                  cost !== null &&
+                  (type === "食物" ? !g.settings.disableFoodShop : !g.items[label]) && (
+                    <button onClick={() => setPreview(label)}>查看</button>
+                  )}
+                {(!species || pet.id === species) && type !== "食物" && !!g.items[label] && (
+                  <button onClick={() => act("use", { item: label, quantity: g.items[label] }, "搭配已更新")}>
+                    {g.wear[type] === label ? "收起" : "使用"}
                   </button>
                 )}
               </div>
@@ -215,7 +313,7 @@ function House({ g, act }: { g: any; act: any }) {
     </>
   );
 }
-function Diary({ g, dash, act, send }: any) {
+function Diary({ g, dash, act, send, house }: any) {
   const [tomorrow, nextDay] = useState(false);
   const [reason, setReason] = useState("忘记做了");
   const issues = [
@@ -234,159 +332,174 @@ function Diary({ g, dash, act, send }: any) {
   ].slice(0, 3);
   return (
     <>
-      <details>
-        <summary>今日目标 · {g.d.goals?.join("、") || "选一件想做好的事"}</summary>
-        <label>
-          <input type="checkbox" checked={tomorrow} onChange={(e) => nextDay(e.target.checked)} /> 设置明天的目标
-        </label>
-        <form
-          key={String(tomorrow)}
-          onSubmit={(e) => {
-            e.preventDefault();
-            act("goals", { tomorrow, goals: new FormData(e.currentTarget).getAll("goal") });
-          }}
-        >
-          {[0, 1, 2].map((i) => (
-            <input
-              key={i}
-              name="goal"
-              aria-label={"目标" + (i + 1)}
-              placeholder={i ? "可选" : "今晚自己检查书包"}
-              defaultValue={(tomorrow ? g.d.tomorrow : g.d.goals)?.[i]}
-            />
-          ))}
-          <button>保存目标</button>
-        </form>
-        <p>本周挑战 · 自主打卡三天</p>
-      </details>
-      <details>
-        <summary>
-          伙伴成长日记 · {g.plans.filter((x: any) => !["已核对", "已改进"].includes(x.state)).length} 项跟进
-        </summary>
-        {g.plans.map((x: any) => (
-          <div key={x.id}>
-            <strong>
-              {x.topic} · {x.state}
-            </strong>
-            <p>
-              {x.reason} → {x.todo}
-            </p>
-            {["进行中", "再试试"].includes(x.state) && (
-              <>
+      {!house && (
+        <>
+          {" "}
+          <details>
+            <summary>今日目标 · {g.d.goals?.join("、") || "选一件想做好的事"}</summary>
+            <label>
+              <input type="checkbox" checked={tomorrow} onChange={(e) => nextDay(e.target.checked)} />{" "}
+              设置明天的目标
+            </label>
+            <form
+              key={String(tomorrow)}
+              onSubmit={(e) => {
+                e.preventDefault();
+                act("goals", { tomorrow, goals: new FormData(e.currentTarget).getAll("goal") });
+              }}
+            >
+              {[0, 1, 2].map((i) => (
+                <input
+                  key={i}
+                  name="goal"
+                  aria-label={"目标" + (i + 1)}
+                  placeholder={i ? "可选" : "今晚自己检查书包"}
+                  defaultValue={(tomorrow ? g.d.tomorrow : g.d.goals)?.[i]}
+                />
+              ))}
+              <button>保存目标</button>
+            </form>
+          </details>
+        </>
+      )}{" "}
+      {(house || g.settings.off) && (
+        <>
+          <p>本周挑战 · 自主打卡三天</p>{" "}
+          <details>
+            <summary>
+              伙伴成长日记 · {g.plans.filter((x: any) => !["已核对", "已改进"].includes(x.state)).length}{" "}
+              项跟进
+            </summary>
+            {g.plans.map((x: any) => (
+              <div key={x.id}>
+                <strong>
+                  {x.topic} · {x.state}
+                </strong>
+                <p>
+                  {x.reason} → {x.todo}
+                </p>
+                {["进行中", "再试试"].includes(x.state) && (
+                  <>
+                    <button
+                      disabled={
+                        !!x.taskId && (g.day <= x.date || !g.slots.some((slot: any) => slot.id === x.taskId))
+                      }
+                      onClick={() => act("attempt", { id: x.id, done: true })}
+                    >
+                      做到了，交给家长确认
+                    </button>
+                    <button
+                      onClick={() => {
+                        const todo = prompt("换一个办法", x.todo);
+                        if (todo) act("attempt", { id: x.id, todo });
+                      }}
+                    >
+                      换个办法
+                    </button>
+                  </>
+                )}
+              </div>
+            ))}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const data = Object.fromEntries(new FormData(e.currentTarget));
+                const loss = dash.dailyReview?.items.find(
+                  (x: any) =>
+                    !x.revoked_at &&
+                    !x.reversed &&
+                    x.amount < 0 &&
+                    ["criticism", "task_required_penalty"].includes(x.source_type) &&
+                    (x.sourceLabel || x.note || "").replace(/^任务[：:]/, "") === data.topic,
+                );
+                const task = dash.tasks.find((t: any) => t.title === data.topic);
+                const source = loss?.id || g.slots.find((s: any) => s.id === task?.id && s.issue)?.issue;
+                act("plan", { ...data, source });
+              }}
+            >
+              <p>建议复盘 · {issues.join("、") || "暂无"}</p>
+              <label>
+                想改进哪件事？
+                <input name="topic" required list="growth-issues" defaultValue={issues[0] || ""} />
+              </label>
+              <datalist id="growth-issues">
+                {issues.map((x) => (
+                  <option key={x}>{x}</option>
+                ))}
+              </datalist>
+              <select name="reason" value={reason} onChange={(e) => setReason(e.target.value)}>
+                {["忘记做了", "做完忘交", "时间不够", "遇到困难", "请家长核对"].map((x) => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+              {reason === "做完忘交" && <small>可以在今日 → 更多中申请补报</small>}
+              <input name="todo" required placeholder="下次准备怎么做？" />
+              <button>记下计划</button>
+            </form>
+          </details>
+        </>
+      )}{" "}
+      {!house && (
+        <details>
+          <summary>
+            做过但忘交了 · 补报记录{" "}
+            {g.makeups.some((x: any) => x.question && !x.answer && x.status === "pending") && "（请补充）"}
+          </summary>
+          {g.makeups.map((x: any, i: number) => (
+            <p key={i}>
+              {x.day} {x.title} ·{" "}
+              {x.status === "pending" ? "待核实" : x.status === "approved" ? "已通过" : "未通过"}{" "}
+              {x.review_note} {x.question} {x.answer}{" "}
+              {x.question && !x.answer && x.status === "pending" && (
                 <button
-                  disabled={!!x.taskId && (g.day <= x.date || !g.slots.some((slot: any) => slot.id === x.taskId))}
-                  onClick={() => act("attempt", { id: x.id, done: true })}
-                >
-                  做到了，交给家长确认
-                </button>
-                <button
+                  type="button"
                   onClick={() => {
-                    const todo = prompt("换一个办法", x.todo);
-                    if (todo) act("attempt", { id: x.id, todo });
+                    const answer = prompt(x.question);
+                    if (answer) act("answer", { id: x.submission, answer });
                   }}
                 >
-                  换个办法
+                  补充说明
                 </button>
-              </>
-            )}
-          </div>
-        ))}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            const data = Object.fromEntries(new FormData(e.currentTarget));
-            const loss = dash.dailyReview?.items.find(
-              (x: any) =>
-                !x.revoked_at &&
-                !x.reversed &&
-                x.amount < 0 &&
-                ["criticism", "task_required_penalty"].includes(x.source_type) &&
-                (x.sourceLabel || x.note || "").replace(/^任务[：:]/, "") === data.topic,
-            );
-            const task = dash.tasks.find((t: any) => t.title === data.topic);
-            const source = loss?.id || g.slots.find((s: any) => s.id === task?.id && s.issue)?.issue;
-            act("plan", { ...data, source });
-          }}
-        >
-          <p>建议复盘 · {issues.join("、") || "暂无"}</p>
-          <label>
-            想改进哪件事？
-            <input name="topic" required list="growth-issues" defaultValue={issues[0] || ""} />
-          </label>
-          <datalist id="growth-issues">
-            {issues.map((x) => (
-              <option key={x}>{x}</option>
-            ))}
-          </datalist>
-          <select name="reason" value={reason} onChange={(e) => setReason(e.target.value)}>
-            {["忘记做了", "做完忘交", "时间不够", "遇到困难", "请家长核对"].map((x) => (
-              <option key={x}>{x}</option>
-            ))}
-          </select>
-          {reason === "做完忘交" && <small>可以在下方申请补报</small>}
-          <input name="todo" required placeholder="下次准备怎么做？" />
-          <button>记下计划</button>
-        </form>
-      </details>
-      <details>
-        <summary>
-          做过但忘交了 · 补报记录{" "}
-          {g.makeups.some((x: any) => x.question && !x.answer && x.status === "pending") && "（请补充）"}
-        </summary>
-        {g.makeups.map((x: any, i: number) => (
-          <p key={i}>
-            {x.day} {x.title} · {x.status === "pending" ? "待核实" : x.status === "approved" ? "已通过" : "未通过"}{" "}
-            {x.review_note} {x.question} {x.answer}{" "}
-            {x.question && !x.answer && x.status === "pending" && (
-              <button
-                type="button"
-                onClick={() => {
-                  const answer = prompt(x.question);
-                  if (answer) act("answer", { id: x.submission, answer });
-                }}
-              >
-                补充说明
-              </button>
-            )}
-          </p>
-        ))}
-        {g.settings.pauseMakeup ? (
-          <p>暂不接收新补报，仍可回复原申请。</p>
-        ) : (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const data = new FormData(e.currentTarget);
-              const [makeupDay, taskId] = String(data.get("which")).split("/");
-              send({ taskId, makeupDay, detail: data.get("detail") });
-            }}
-          >
-            <select name="which" required>
-              <option value="">选择原任务</option>
-              {[
-                ...dash.tasks
-                  .filter((t: any) => t.period === "daily" && t.submitLockReason === "deadline")
-                  .map((t: any) => ({ ...t, date: g.day })),
-                ...g.yesterdayTasks,
-              ].map((x: any) => (
-                <option key={(x.date || g.yesterday) + x.id} value={(x.date || g.yesterday) + "/" + x.id}>
-                  {x.date || g.yesterday} · {x.title}
-                </option>
-              ))}
-            </select>
-            <input name="detail" required placeholder="什么时候完成的？为什么漏交？" maxLength={80} />
-            <button>申请家长核实</button>
-          </form>
-        )}
-      </details>
+              )}
+            </p>
+          ))}
+          {g.settings.pauseMakeup ? (
+            <p>暂不接收新补报，仍可回复原申请。</p>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const data = new FormData(e.currentTarget);
+                const [makeupDay, taskId] = String(data.get("which")).split("/");
+                send({ taskId, makeupDay, detail: data.get("detail") });
+              }}
+            >
+              <select name="which" required>
+                <option value="">选择原任务</option>
+                {[
+                  ...dash.tasks
+                    .filter((t: any) => t.period === "daily" && t.submitLockReason === "deadline")
+                    .map((t: any) => ({ ...t, date: g.day })),
+                  ...g.yesterdayTasks,
+                ].map((x: any) => (
+                  <option key={(x.date || g.yesterday) + x.id} value={(x.date || g.yesterday) + "/" + x.id}>
+                    {x.date || g.yesterday} · {x.title}
+                  </option>
+                ))}
+              </select>
+              <input name="detail" required placeholder="什么时候完成的？为什么漏交？" maxLength={80} />
+              <button>申请家长核实</button>
+            </form>
+          )}
+        </details>
+      )}
     </>
   );
 }
-export function Growth({ dash, house, openHouse, reload }: any) {
+export function Growth({ dash, house, openHouse, reload, view = "home", setView }: any) {
   const g = dash.growth,
     d = g.d;
-  const [view, setView] = useState("home"),
-    [key, setKey] = useState(""),
+  const [key, setKey] = useState(""),
     [prev, setPrev] = useState(""),
     [filter, setFilter] = useState("全部");
   const [note, setNote] = useState(""),
@@ -403,9 +516,12 @@ export function Growth({ dash, house, openHouse, reload }: any) {
     return () => window.removeEventListener("focus", sync);
   }, []);
   const pet = !g.settings.off && g.pets.find((x: any) => x.id === g.active);
-  const reward = dash.rewards.find((x: any) => x.isPinned);
+
   const late =
-    g.clock >= g.end || view === "close" || d.close || (g.slots.length > 0 && g.slots.every((x: any) => x.late));
+    g.clock >= g.end ||
+    view === "close" ||
+    d.close ||
+    (g.slots.length > 0 && g.slots.every((x: any) => x.late));
   const order = (t: any) => sceneOrder.indexOf(g.settings.groups[t.id] || "其他");
   const slots = g.slots
     .map((x: any) => {
@@ -479,7 +595,14 @@ export function Growth({ dash, house, openHouse, reload }: any) {
     run(() => post({ action, day: g.day, ...data }), msg);
   const send = (data: any) => {
     const id =
-      "growth:" + dash.child.id + ":" + g.day + ":" + data.taskId + ":" + (data.makeupDay || data.expectedUsed);
+      "growth:" +
+      dash.child.id +
+      ":" +
+      g.day +
+      ":" +
+      data.taskId +
+      ":" +
+      (data.makeupDay || data.expectedUsed);
     const token =
       sessionStorage.getItem(id) ||
       Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -555,108 +678,106 @@ export function Growth({ dash, house, openHouse, reload }: any) {
   }, [g.day, house, g.settings.minutes, g.active, d.played]);
   const groups = Array.from(new Set<string>(slots.map((x: any) => x.t.category_name)));
   return (
-    <section className="panel growth">
+    <section className={house || view !== "home" ? "panel growth" : "panel growth quick-check"}>
       <fieldset disabled={busy}>
         {house && g.settings.minutes > 0 && d.played >= g.settings.minutes ? (
           <p>今天的互动时间到了，明天见！仍可去今日打卡。</p>
         ) : house ? (
-          <House key={g.active} g={g} act={act} />
+          <House key={g.active} g={{ ...g, greeting: dash.aiGreeting }} act={act} />
         ) : (
           <>
-            <div className="grow-line">
-              <div>
-                <small>
-                  {late ? "晚间收尾" : "放学检查"}　·　{g.end} 收尾
-                </small>
-                <h2>{slots.length ? line(slots) : "今天没有安排"}</h2>
-                <progress value={checks} max={slots.length || 1} />
-                <div>
-                  {pending.length ? "还需处理 " + pending.length + " 项" : "所有事项已核对"} · 未完成{" "}
-                  {slots.filter((x: any) => x.status === "未完成").length} 项
-                </div>
+            {view !== "home" ? (
+              <div className="grow-line">
+                <strong>{line(slots)}</strong>
+                <small>未完成 {slots.filter((x: any) => x.status === "未完成").length} 项</small>
+                {pet && <Buddy g={g} />}
               </div>
-              {!g.settings.off && (
-                <button className="pet-link" onClick={openHouse}>
-                  {pet && <Buddy g={g} />}
-                  {pet ? pet.name + " Lv." + pet.level : "领养伙伴"}
-                </button>
-              )}
-            </div>
-            {view === "home" && (
+            ) : (
               <>
-                {pet && (
-                  <strong>
-                    {pet.name} ·{" "}
-                    {pending.length
-                      ? late
-                        ? "睡前再看看还有什么需要确认。"
-                        : "欢迎回家！一起看看今天做了什么吧。"
-                      : "检查完啦，辛苦了！"}
-                  </strong>
-                )}
-                {g.settings.ai && dash.aiGreeting && pet && (
-                  <p>
-                    {pet.name} · {dash.aiGreeting}
-                  </p>
-                )}
-                <div className="actions">
-                  {!!slots.length && (
-                    <button
-                      className="primary"
-                      onClick={() => {
-                        setKey("");
-                        setView("round");
-                      }}
-                    >
-                      {late ? "睡前检查" : d.first ? "查看本轮" : checks ? "继续打卡" : "开始打卡"} ·{" "}
-                      {queue.length} 项
+                <div className="quick-row">
+                  {pet && (
+                    <button className="pet-link" aria-label="伙伴家园" onClick={openHouse}>
+                      <Buddy g={g} />
                     </button>
                   )}
-                  <button onClick={() => setView("list")}>紧凑清单</button>
-                  {!late && !!slots.length && (
-                    <button
-                      onClick={() => {
-                        setKey("");
-                        setView("close");
-                      }}
-                    >
-                      提前收尾
-                    </button>
+                  {!g.settings.pauseGuide && (
+                    <>
+                      <div>
+                        {slots.length
+                          ? "已提交 " + slots.filter((x: any) => x.sent).length + "/" + slots.length
+                          : "今天没有安排"}
+                        {!!slots.length && (
+                          <progress value={slots.filter((x: any) => x.sent).length} max={slots.length} />
+                        )}
+                      </div>
+                      {!!slots.length && (
+                        <button
+                          className="primary"
+                          onClick={() => {
+                            setKey("");
+                            setView("round");
+                          }}
+                        >
+                          {late ? "睡前检查" : d.first ? "查看本轮" : checks ? "继续打卡" : "开始打卡"} ·{" "}
+                          {queue.length} 项
+                        </button>
+                      )}
+                    </>
                   )}
+                  {g.d.goals?.length > 0 && <small>{g.d.goals.join("、")}</small>}
                 </div>
-                {g.unavailableWish && <p>之前的心愿暂不可用，可在奖励页重新固定。</p>}
-                {reward && (
-                  <p>
-                    我的心愿 · {reward.title}　还差 {Math.max(0, reward.cost_points - dash.balance)} 分
-                  </p>
-                )}
-                {g.settings.remind && permission !== "default" && (
-                  <p>
-                    {permission === "granted"
-                      ? "已开启本机提醒（网页打开时）"
-                      : "仅站内可见 · 浏览器未授权或不支持"}
-                  </p>
-                )}
-                {g.settings.remind && permission === "default" && (
-                  <button
-                    onClick={async () => {
-                      try {
-                        setNote(
-                          (await Notification.requestPermission()) === "granted" ? "网页打开时提醒" : "仅站内提示",
-                        );
-                        setPermission(Notification.permission);
-                      } catch {
-                        setPermission("unsupported");
-                        setNote("仅站内提示");
-                      }
-                    }}
-                  >
-                    开启本机提醒（网页打开时）
-                  </button>
-                )}
-                <Diary g={g} dash={dash} act={act} send={send} />
+                <details>
+                  <summary>
+                    更多
+                    {g.makeups.some((x: any) => x.question && !x.answer && x.status === "pending") &&
+                      " · 补报待补充"}
+                  </summary>
+                  {!g.settings.pauseGuide && (
+                    <div className="actions">
+
+                      {!late && !!slots.length && (
+                        <button
+                          onClick={() => {
+                            setKey("");
+                            setView("close");
+                          }}
+                        >
+                          提前收尾
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {g.settings.remind && permission !== "default" && (
+                    <p>
+                      {permission === "granted"
+                        ? "已开启本机提醒（网页打开时）"
+                        : "仅站内可见 · 浏览器未授权或不支持"}
+                    </p>
+                  )}
+                  {g.settings.remind && permission === "default" && (
+                    <button
+                      onClick={async () => {
+                        try {
+                          setNote(
+                            (await Notification.requestPermission()) === "granted"
+                              ? "网页打开时提醒"
+                              : "仅站内提示",
+                          );
+                          setPermission(Notification.permission);
+                        } catch {
+                          setPermission("unsupported");
+                          setNote("仅站内提示");
+                        }
+                      }}
+                    >
+                      开启本机提醒（网页打开时）
+                    </button>
+                  )}
+                  <Diary g={g} dash={dash} act={act} send={send} />
+                </details>
               </>
             )}
+
             {view === "list" && (
               <>
                 <select aria-label="筛选清单" value={filter} onChange={(e) => setFilter(e.target.value)}>
@@ -726,7 +847,9 @@ export function Growth({ dash, house, openHouse, reload }: any) {
                     {g.settings.groups[t.id] || t.category_name}　·　{focus.status}　·　
                     {line(late || view === "single" ? slots : first)}
                     {" · 第 " +
-                      ((late || view === "single" ? slots : first).findIndex((x: any) => x.key === focus.key) +
+                      ((late || view === "single" ? slots : first).findIndex(
+                        (x: any) => x.key === focus.key,
+                      ) +
                         1) +
                       "/" +
                       (late || view === "single" ? slots : first).length +
@@ -845,7 +968,10 @@ export function Growth({ dash, house, openHouse, reload }: any) {
                   {radio("start", "今天怎么开始的？")}
                   {late && radio("finish", "怎么想起收尾的？")}
                   {(late || first.length > 0) && (
-                    <button className="primary" onClick={() => act(late ? "close" : "first", {}, "检查已保存")}>
+                    <button
+                      className="primary"
+                      onClick={() => act(late ? "close" : "first", {}, "检查已保存")}
+                    >
                       {late
                         ? d.close
                           ? "已收尾 · 再次确认"
@@ -870,12 +996,13 @@ export function Growth({ dash, house, openHouse, reload }: any) {
             )}
           </>
         )}
+        {house && <Diary house g={g} dash={dash} act={act} send={send} />}
       </fieldset>
       <div role="status">{busy ? "正在保存…" : note}</div>
     </section>
   );
 }
-export function FamilyGrowth({ child }: { child: any }) {
+export function FamilyGrowth({ child, mode }: { child: any; mode: "settings" | "report" | "pending" }) {
   const [g, set] = useState<any>(),
     [err, error] = useState(""),
     [busy, wait] = useState(false),
@@ -900,7 +1027,9 @@ export function FamilyGrowth({ child }: { child: any }) {
     .filter((date) => !g.inactive.includes(date))
     .sort()
     .reverse();
-  const logs = dates.filter((x) => Date.parse(g.day) - Date.parse(x) < range * 86400000).map((x) => g.days[x]);
+  const logs = dates
+    .filter((x) => Date.parse(g.day) - Date.parse(x) < range * 86400000)
+    .map((x) => g.days[x]);
   const verified = logs.filter((x) => x.close && x.count !== undefined);
   const earlier = dates
     .filter(
@@ -919,6 +1048,13 @@ export function FamilyGrowth({ child }: { child: any }) {
         (list.reduce((n, x) => n + x.count, 0) / list.length).toFixed(1) +
         " 次"
       : "暂无核实样本";
+  const pending = mode === "pending";
+
+  const due = dates.filter((date) => g.days[date].close && g.days[date].count === undefined);
+  const count = !g
+    ? child.growthPending
+    : due.length + (g?.plans.filter((x: any) => x.state === "待核实").length || 0);
+  if (pending && !count && (!err || err === "已保存")) return null;
   return (
     <details
       className="panel growth"
@@ -926,228 +1062,306 @@ export function FamilyGrowth({ child }: { child: any }) {
         if (e.currentTarget.open && !g) void refresh();
       }}
     >
-      <summary>{child.display_name} · 打卡安排与成长报告</summary>
+      <summary>
+        {child.display_name} ·{" "}
+        {pending ? "待核实事项 " + count : mode === "settings" ? "打卡与伙伴设置" : "成长分析与伙伴记录"}
+      </summary>
       {busy && "加载中…"}
       <div role="status">{err}</div>
       {g && (
         <fieldset disabled={busy}>
-          <details>
-            <summary>设置时间、任务分组与宠物</summary>
-            {Object.entries({
-              after: "上学日放学",
-              end: "上学日收尾",
-              weekend: "休息日开始",
-              rest: "休息日收尾",
-            }).map(([key, label]) => (
-              <label key={key}>
-                {label}
-                <input type="time" value={v[key]} onChange={(e) => update({ [key]: e.target.value })} />
-              </label>
-            ))}
-            {Object.entries({
-              pauseGuide: "暂停集中检查，使用原任务墙",
-              pauseMakeup: "暂停新补报",
-              off: "停用伙伴",
-              locked: "暂停领养与改名",
-              still: "减少动画",
-              remind: "允许网页提醒",
-              ai: "伙伴显示已有 AI 寄语",
-            }).map(([key, label]) => (
-              <label key={key}>
-                <input type="checkbox" checked={!!v[key]} onChange={(e) => update({ [key]: e.target.checked })} />
-                {label}
-              </label>
-            ))}
-            {["经验", "星星币", "亲密"].map((x, i) => (
-              <label key={x}>
-                {x}日上限
-                <input
-                  type="number"
-                  value={v.caps[i]}
-                  onChange={(e) =>
-                    update({ caps: v.caps.map((n: number, j: number) => (i === j ? Number(e.target.value) : n)) })
-                  }
-                />
-              </label>
-            ))}
-            <label>
-              临时调整日期
-              <input
-                type="date"
-                value={v.override || ""}
-                onChange={(e) => update({ override: e.target.value, startToday: v.after, endToday: v.end })}
-              />
-            </label>
-            {v.override && (
-              <>
+          {mode === "settings" ? (
+            <>
+              <details name={"settings-" + child.id}>
+                <summary>打卡设置</summary>{" "}
+                {Object.entries({
+                  after: "上学日放学",
+                  end: "上学日收尾",
+                  weekend: "休息日开始",
+                  rest: "休息日收尾",
+                }).map(([key, label]) => (
+                  <label key={key}>
+                    {label}
+                    <input type="time" value={v[key]} onChange={(e) => update({ [key]: e.target.value })} />
+                  </label>
+                ))}
+                {Object.entries({
+                  pauseGuide: "暂停集中检查，使用原任务墙",
+                  pauseMakeup: "暂停新补报",
+                  remind: "允许网页提醒",
+                }).map(([key, label]) => (
+                  <label key={key}>
+                    <input
+                      type="checkbox"
+                      checked={!!v[key]}
+                      onChange={(e) => update({ [key]: e.target.checked })}
+                    />
+                    {label}
+                  </label>
+                ))}
                 <label>
-                  临时开始
+                  临时调整日期
                   <input
-                    type="time"
-                    value={v.startToday}
-                    onChange={(e) => update({ startToday: e.target.value })}
+                    type="date"
+                    value={v.override || ""}
+                    onChange={(e) =>
+                      update({ override: e.target.value, startToday: v.after, endToday: v.end })
+                    }
                   />
                 </label>
-                <label>
-                  临时收尾
-                  <input type="time" value={v.endToday} onChange={(e) => update({ endToday: e.target.value })} />
-                </label>
-              </>
-            )}
-            <label>
-              每日家园互动
-              <select value={v.minutes || 0} onChange={(e) => update({ minutes: Number(e.target.value) })}>
-                {[0, 5, 10, 15, 30].map((n) => (
-                  <option key={n} value={n}>
-                    {n ? n + " 分钟" : "不限时"}
-                  </option>
+                {v.override && (
+                  <>
+                    <label>
+                      临时开始
+                      <input
+                        type="time"
+                        value={v.startToday}
+                        onChange={(e) => update({ startToday: e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      临时收尾
+                      <input
+                        type="time"
+                        value={v.endToday}
+                        onChange={(e) => update({ endToday: e.target.value })}
+                      />
+                    </label>
+                  </>
+                )}
+              </details>
+              <details name={"settings-" + child.id}>
+                <summary>任务分组</summary>{" "}
+                <p>
+                  晚间组只在收尾时引导，其余在第一轮。仅任务墙的可选项不纳入检查。请在规则里核对原有硬截止。
+                </p>
+                {Array.from(new Set<string>(g.tasks.map((x: any) => x.category_id))).map((id) => (
+                  <label key={id}>
+                    批量分组 ·{" "}
+                    {g.tasks
+                      .filter((x: any) => x.category_id === id)
+                      .map((x: any) => x.title)
+                      .join("、")}
+                    <select
+                      value=""
+                      onChange={(e) =>
+                        update({
+                          groups: {
+                            ...v.groups,
+                            ...Object.fromEntries(
+                              g.tasks
+                                .filter((x: any) => x.category_id === id)
+                                .map((t: any) => [t.id, e.target.value]),
+                            ),
+                          },
+                        })
+                      }
+                    >
+                      <option value="" disabled>
+                        选择场景
+                      </option>
+                      {sceneOrder.map((x) => (
+                        <option key={x}>{x}</option>
+                      ))}
+                    </select>
+                  </label>
                 ))}
-              </select>
-            </label>
-            <p>晚间组只在收尾时引导，其余在第一轮。仅任务墙的可选项不纳入检查。请在规则里核对原有硬截止。</p>
-            {Array.from(new Set<string>(g.tasks.map((x: any) => x.category_id))).map((id) => (
-              <label key={id}>
-                批量分组 ·{" "}
+                {g.tasks.map((t: any) => (
+                  <label key={t.id}>
+                    {t.title}
+                    {t.submission_deadline_json && " · 检查截止"}
+                    <select
+                      value={v.groups[t.id] || "其他"}
+                      onChange={(e) => update({ groups: { ...v.groups, [t.id]: e.target.value } })}
+                    >
+                      {!t.is_required && <option value="仅清单">仅任务墙</option>}
+                      {sceneOrder.map((x) => (
+                        <option key={x}>{x}</option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
                 {g.tasks
-                  .filter((x: any) => x.category_id === id)
-                  .map((x: any) => x.title)
-                  .join("、")}
-                <select
-                  value=""
-                  onChange={(e) =>
-                    update({
-                      groups: {
-                        ...v.groups,
-                        ...Object.fromEntries(
-                          g.tasks.filter((x: any) => x.category_id === id).map((t: any) => [t.id, e.target.value]),
-                        ),
-                      },
-                    })
-                  }
-                >
-                  <option value="" disabled>
-                    选择场景
-                  </option>
-                  {sceneOrder.map((x) => (
-                    <option key={x}>{x}</option>
-                  ))}
-                </select>
-              </label>
-            ))}
-            {g.tasks.map((t: any) => (
-              <label key={t.id}>
-                {t.title}
-                {t.submission_deadline_json && " · 检查截止"}
-                <select
-                  value={v.groups[t.id] || "其他"}
-                  onChange={(e) => update({ groups: { ...v.groups, [t.id]: e.target.value } })}
-                >
-                  {!t.is_required && <option value="仅清单">仅任务墙</option>}
-                  {sceneOrder.map((x) => (
-                    <option key={x}>{x}</option>
-                  ))}
-                </select>
-              </label>
-            ))}
-            {g.tasks
-              .filter((t: any) => t.period !== "daily")
-              .map((t: any) => {
-                const selected = v.schedule?.[t.id] || [];
-                return (
-                  <details key={t.id}>
-                    <summary>{t.title} · 集中检查日（不选则按原规则）</summary>
-                    {["日", "一", "二", "三", "四", "五", "六"].map((label, i) => (
-                      <button
-                        key={i}
-                        aria-pressed={selected.includes(i)}
-                        onClick={() =>
-                          update({
-                            schedule: {
-                              ...v.schedule,
-                              [t.id]: selected.includes(i)
-                                ? selected.filter((n: number) => n !== i)
-                                : [...selected, i],
-                            },
-                          })
-                        }
-                      >
-                        周{label}
-                      </button>
+                  .filter((t: any) => t.period !== "daily")
+                  .map((t: any) => {
+                    const selected = v.schedule?.[t.id] || [];
+                    return (
+                      <details key={t.id}>
+                        <summary>{t.title} · 集中检查日（不选则按原规则）</summary>
+                        {["日", "一", "二", "三", "四", "五", "六"].map((label, i) => (
+                          <button
+                            key={i}
+                            aria-pressed={selected.includes(i)}
+                            onClick={() =>
+                              update({
+                                schedule: {
+                                  ...v.schedule,
+                                  [t.id]: selected.includes(i)
+                                    ? selected.filter((n: number) => n !== i)
+                                    : [...selected, i],
+                                },
+                              })
+                            }
+                          >
+                            周{label}
+                          </button>
+                        ))}
+                      </details>
+                    );
+                  })}
+              </details>
+              <details name={"settings-" + child.id}>
+                <summary>伙伴设置</summary>{" "}
+                {Object.entries({
+                  off: "停用伙伴",
+                  locked: "暂停领养与改名",
+                  still: "减少动画",
+                  ai: "伙伴显示已有 AI 寄语",
+                  disableDrops: "关闭任务食物奖励",
+                  disableFoodShop: "禁止购买食物",
+                }).map(([key, label]) => (
+                  <label key={key}>
+                    <input
+                      type="checkbox"
+                      checked={!!v[key]}
+                      onChange={(e) => update({ [key]: e.target.checked })}
+                    />
+                    {label}
+                  </label>
+                ))}
+                {["经验", "星星币", "亲密"].map((x, i) => (
+                  <label key={x}>
+                    {x}日上限
+                    <input
+                      type="number"
+                      value={v.caps[i]}
+                      onChange={(e) =>
+                        update({
+                          caps: v.caps.map((n: number, j: number) => (i === j ? Number(e.target.value) : n)),
+                        })
+                      }
+                    />
+                  </label>
+                ))}
+                <label>
+                  每日家园互动
+                  <select
+                    value={v.minutes || 0}
+                    onChange={(e) => update({ minutes: Number(e.target.value) })}
+                  >
+                    {[0, 5, 10, 15, 30].map((n) => (
+                      <option key={n} value={n}>
+                        {n ? n + " 分钟" : "不限时"}
+                      </option>
                     ))}
-                  </details>
-                );
-              })}
-            <button className="primary" onClick={() => refresh({ action: "settings", settings: v })}>
-              保存安排
-            </button>
-          </details>
-          <GrowthReport g={g} range={range} />
-          <p>
-            已核实漏交{" "}
-            {
-              g.makeups.filter(
-                (x: any) => x.status === "approved" && Date.parse(g.day) - Date.parse(x.day) < range * 86400000,
-              ).length
-            }{" "}
-            次 · 复盘{" "}
-            {g.plans.filter((x: any) => Date.parse(g.day) - Date.parse(x.date) < range * 86400000).length} 项 ·
-            已改进{" "}
-            {
-              g.plans.filter(
-                (x: any) => x.state === "已改进" && Date.parse(g.day) - Date.parse(x.date) < range * 86400000,
-              ).length
-            }{" "}
-            项
-          </p>
-          {g.plans.map((x: any) => (
-            <div key={x.id}>
-              <p>
-                {x.topic} · {x.reason} → {x.todo} · {x.state}
-              </p>
-              {x.state === "待核实" && (
+                  </select>
+                </label>
+                <label>
+                  每日喂食次数
+                  <select
+                    value={v.feedLimit ?? 3}
+                    onChange={(e) => update({ feedLimit: Number(e.target.value) })}
+                  >
+                    {[0, 1, 2, 3, 4, 5].map((n) => (
+                      <option key={n}>{n}</option>
+                    ))}
+                  </select>
+                </label>
+              </details>{" "}
+              <button className="primary" onClick={() => refresh({ action: "settings", settings: v })}>
+                保存安排
+              </button>
+            </>
+          ) : (
+            <>
+              {!pending && (
                 <>
-                  <button onClick={() => refresh({ action: "verify", id: x.id, ok: true })}>
-                    {x.disputed ? "核对完毕" : "确认改进"}
-                  </button>
-                  <button onClick={() => refresh({ action: "verify", id: x.id })}>再试试</button>
+                  <GrowthReport g={g} range={range} />
+                  <p>
+                    已核实漏交{" "}
+                    {
+                      g.makeups.filter(
+                        (x: any) =>
+                          x.status === "approved" && Date.parse(g.day) - Date.parse(x.day) < range * 86400000,
+                      ).length
+                    }{" "}
+                    次 · 复盘{" "}
+                    {
+                      g.plans.filter((x: any) => Date.parse(g.day) - Date.parse(x.date) < range * 86400000)
+                        .length
+                    }{" "}
+                    项 · 已改进{" "}
+                    {
+                      g.plans.filter(
+                        (x: any) =>
+                          x.state === "已改进" && Date.parse(g.day) - Date.parse(x.date) < range * 86400000,
+                      ).length
+                    }{" "}
+                    项
+                  </p>
                 </>
               )}
-            </div>
-          ))}
-          <select value={range} onChange={(e) => setRange(+e.target.value)}>
-            <option value={7}>最近七天</option>
-            <option value={30}>最近三十天</option>
-          </select>
-          <p>
-            本期 · {metrics(verified)}
-            <br />
-            上期 · {metrics(earlier)}
-          </p>
-          <p>
-            收尾 {logs.filter((x) => x.close).length} 天 · 已核实 {verified.length} 天 · 自主{" "}
-            {verified.length ? verified.filter((x) => x.auto).length : "待核实"} · 家人提醒{" "}
-            {verified.length ? verified.reduce((n, x) => n + x.count, 0) + " 次" : "待核实"}
-          </p>
-          {dates
-            .filter((date) => Date.parse(g.day) - Date.parse(date) < range * 86400000 && g.days[date].close)
-            .map((date) => (
-              <div className="grow-line" key={date}>
-                <span>
-                  {date} · {g.days[date].declaredMissing ?? "未知"} 项未完成 · {g.days[date].start || "未填"} /{" "}
-                  {g.days[date].finish || "未填"}
-                </span>
-                <button
-                  onClick={() => {
-                    const n = prompt("当天家人提醒次数", String(g.days[date].count ?? 0));
-                    if (n !== null && n.trim()) refresh({ action: "confirm", date, count: Number(n) });
-                  }}
-                >
-                  {g.days[date].count === undefined ? "确认提醒次数" : g.days[date].count + " 次提醒"}
-                </button>
-              </div>
-            ))}
-          <History g={g} />
-          <button onClick={() => refresh()}>刷新记录</button>
+              {g.plans
+                .filter((x: any) => !pending || x.state === "待核实")
+                .map((x: any) => (
+                  <div key={x.id}>
+                    <p>
+                      {x.topic} · {x.reason} → {x.todo} · {x.state}
+                    </p>
+                    {x.state === "待核实" && (
+                      <>
+                        <button onClick={() => refresh({ action: "verify", id: x.id, ok: true })}>
+                          {x.disputed ? "核对完毕" : "确认改进"}
+                        </button>
+                        <button onClick={() => refresh({ action: "verify", id: x.id })}>再试试</button>
+                      </>
+                    )}
+                  </div>
+                ))}
+              {!pending && (
+                <>
+                  {" "}
+                  <select value={range} onChange={(e) => setRange(+e.target.value)}>
+                    <option value={7}>最近七天</option>
+                    <option value={30}>最近三十天</option>
+                  </select>
+                  <p>
+                    本期 · {metrics(verified)}
+                    <br />
+                    上期 · {metrics(earlier)}
+                  </p>
+                  <p>
+                    收尾 {logs.filter((x) => x.close).length} 天 · 已核实 {verified.length} 天 · 自主{" "}
+                    {verified.length ? verified.filter((x) => x.auto).length : "待核实"} · 家人提醒{" "}
+                    {verified.length ? verified.reduce((n, x) => n + x.count, 0) + " 次" : "待核实"}
+                  </p>
+                </>
+              )}
+              {(pending
+                ? due
+                : dates.filter(
+                    (date) => Date.parse(g.day) - Date.parse(date) < range * 86400000 && g.days[date].close,
+                  )
+              ).map((date) => (
+                <div className="grow-line" key={date}>
+                  <span>
+                    {date} · {g.days[date].declaredMissing ?? "未知"} 项未完成 ·{" "}
+                    {g.days[date].start || "未填"} / {g.days[date].finish || "未填"}
+                  </span>
+                  <button
+                    onClick={() => {
+                      const n = prompt("当天家人提醒次数", String(g.days[date].count ?? 0));
+                      if (n !== null && n.trim()) refresh({ action: "confirm", date, count: Number(n) });
+                    }}
+                  >
+                    {g.days[date].count === undefined ? "确认提醒次数" : g.days[date].count + " 次提醒"}
+                  </button>
+                </div>
+              ))}
+              {!pending && <History g={g} />}
+              <button onClick={() => refresh()}>刷新记录</button>
+            </>
+          )}{" "}
         </fieldset>
       )}
     </details>
@@ -1186,10 +1400,12 @@ export function GrowthReport({ g, range }: any) {
   return (
     <details>
       <summary>
-        统计依据 · {observed.length} 天有记录，{rows.filter((x: any) => !x.observed && !x.leave).length} 天缺记录
+        统计依据 · {observed.length} 天有记录，{rows.filter((x: any) => !x.observed && !x.leave).length}{" "}
+        天缺记录
       </summary>
       <p>
-        自主发起 {ratio(confirmed.filter((x: any) => !x.count && x.start === "自己想起").length, confirmed.length)}
+        自主发起{" "}
+        {ratio(confirmed.filter((x: any) => !x.count && x.start === "自己想起").length, confirmed.length)}
         　自主收尾{" "}
         {ratio(
           confirmed.filter((x: any) => !x.count && x.finish === "自己想起" && x.close).length,

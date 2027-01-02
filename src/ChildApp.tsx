@@ -1,7 +1,7 @@
 import { Growth } from "./Growth";
-import { useEffect, useRef, useState, type DragEvent, type PointerEvent } from "react";
-import { Award, Calendar, ClipboardCheck, PawPrint, Coins, Eye, EyeOff, Gift, Package, Pin, Star } from "lucide-react";
-import { Me, LedgerRow, LedgerResponse, WarehouseItem, REFRESH_INTERVAL_MS, ChildScheduleData, DailyReview } from "./types/api";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { Award, ClipboardCheck, PawPrint, Coins, Eye, EyeOff, Gift, Package, Pin, Star } from "lucide-react";
+import { Me, LedgerRow, LedgerResponse, WarehouseItem, REFRESH_INTERVAL_MS, DailyReview } from "./types/api";
 import { api } from "./api/client";
 import { Empty, FeedbackToast, Tabs, icon, formatPeriod, formatReset, formatTime, rewardDisplayTitle } from "./components/UI";
 import { LedgerModal } from "./components/LedgerModal";
@@ -67,16 +67,8 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
-  const [activeTab, setActiveTab] = useState<"tasks" | "partner" | "rewards" | "warehouse" | "schedule">("tasks");
-  const [schedule, setSchedule] = useState<ChildScheduleData>({ slots: [], items: [] });
-  const [activeScheduleSlotId, setActiveScheduleSlotId] = useState("");
-  const [showScheduleOnWall, setShowScheduleOnWall] = useState(() => {
-    try {
-      return localStorage.getItem(`task-wall-schedule:${me.id}`) === "1";
-    } catch {
-      return false;
-    }
-  });
+  const [activeTab, setActiveTab] = useState<"tasks" | "partner" | "rewards" | "warehouse">("tasks");
+  useEffect(() => { try { localStorage.removeItem("task-wall-schedule:" + me.id); } catch { /* Storage disabled */ } }, [me.id]);
   const [taskOrderIds, setTaskOrderIds] = useState<string[]>([]);
   const [dragTaskId, setDragTaskId] = useState("");
   const [dragTargetId, setDragTargetId] = useState("");
@@ -432,7 +424,6 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const pinnedTask = taskRows.find((task: any) => task.isPinned);
   const pinnedReward = rewardRows.find((reward: any) => reward.isPinned);
   const pinnedCount = Number(Boolean(pinnedTask)) + Number(Boolean(pinnedReward));
-  const activeTasks = taskRows.filter((task: any) => task.is_active !== 0);
   const taskOrderRanks = new Map(taskOrderIds.map((taskId, index) => [taskId, index]));
   const sortedTasks = [...taskRows].sort((a: any, b: any) => {
     const required = Number(b.is_required || 0) - Number(a.is_required || 0);
@@ -442,13 +433,10 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
   const taskOrderKey = taskRows.map((task: any) => task.id + ":" + (task.wallSortOrder ?? "")).join("|");
   const groupedTaskIds = new Set(taskSets.flatMap((set: any) => set.taskIds || []));
   const taskById = new Map(taskRows.map((task: any) => [task.id, task]));
-  const scheduledTaskIds = new Set(schedule.items.map((item) => item.taskId));
   const currentTask = round?.ids.map((id) => taskById.get(id)).find(Boolean) as any;
 
   function startRound() {
-    const ordered = showScheduleOnWall
-      ? schedule.slots.flatMap((slot) => schedule.items.filter((i) => i.slotId === slot.id).map((i) => i.taskId))
-      : taskSets.flatMap((set: any) => sortedTasks.filter((t) => t.taskSetId === set.id).map((t) => t.id));
+    const ordered = taskSets.flatMap((set: any) => sortedTasks.filter((t) => t.taskSetId === set.id).map((t) => t.id));
     const ids = roundTaskIds(ordered, sortedTasks);
     setRound({ ids, later: [], total: ids.length });
   }
@@ -476,8 +464,6 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
     return () => { active = false; };
   }, [habit, dash]);
 
-  const availableScheduleTasks = activeTasks.filter((task: any) => scheduledCountForTask(task.id) < getTaskScheduleLimit(task.id));
-  const selectedScheduleSlot = schedule.slots.find((slot) => slot.id === activeScheduleSlotId);
 
   function loadDashboard() {
     if (!loadDashLockRef.current) loadDashLockRef.current = readDashboard();
@@ -504,187 +490,12 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
     }
   }
 
-  const [scheduleLoaded, setScheduleLoaded] = useState(false);
-  const [scheduleError, setScheduleError] = useState("");
-  const scheduleLoadRef = useRef(false);
-
-  async function loadSchedule() {
-    if (scheduleLoadRef.current) return;
-    scheduleLoadRef.current = true;
-    setScheduleLoaded(false);
-    try {
-      const raw = await api<any>("/child-schedule");
-      const slots: ChildScheduleData["slots"] = (raw.slots || []).map((s: any) => ({
-        id: s.id,
-        title: s.title ?? "",
-        planText: s.planText ?? s.plan_text ?? s.plan_html ?? s.planHtml ?? "",
-        startMinutes: s.start_minutes ?? s.startMinutes ?? 0,
-        endMinutes: s.end_minutes ?? s.endMinutes ?? 0,
-        sort_order: s.sort_order
-      }));
-      const items: ChildScheduleData["items"] = (raw.items || []).map((it: any) => ({
-        id: it.id,
-        slotId: it.slot_id ?? it.slotId,
-        taskId: it.task_id ?? it.taskId,
-        title: it.title,
-        points: it.points,
-        period: it.period,
-        category_name: it.category_name,
-        is_required: it.is_required,
-        required_count: it.required_count,
-        description: it.description,
-        requiredPenaltyExempted: it.requiredPenaltyExempted
-      }));
-      setSchedule({ slots, items });
-      setScheduleLoaded(true);
-      setScheduleError("");
-    } catch {
-      setScheduleLoaded(false);
-      setScheduleError("日程加载失败，请重试后再保存。原日程不会被清空。");
-    } finally {
-      scheduleLoadRef.current = false;
-    }
-  }
-
-  async function saveSchedule() {
-    if (!scheduleLoaded || scheduleError) return;
-    const newSlots = schedule.slots.map((s) => ({
-      id: s.id,
-      title: s.title,
-      planText: s.planText || "",
-      startMinutes: s.startMinutes,
-      endMinutes: s.endMinutes
-    }));
-    const newItems = schedule.items.map((item) => ({
-      id: item.id,
-      slotId: item.slotId,
-      taskId: item.taskId
-    }));
-    await run("schedule:save", () => api("/child-schedule", { method: "PUT", body: JSON.stringify({ slots: newSlots, items: newItems }) }), "日程已保存");
-    await loadSchedule();
-  }
-
-  function addScheduleSlot() {
-    const slots = [...schedule.slots];
-    const last = slots.length > 0 ? slots[slots.length - 1] : null;
-    const start = last ? Math.min(last.endMinutes + 30, 1380) : 480;
-    const end = Math.min(start + 60, 1440);
-    slots.push({ id: crypto.randomUUID(), title: "", planText: "", startMinutes: start, endMinutes: end });
-    setSchedule({ ...schedule, slots });
-  }
-
-  function updateScheduleSlot(index: number, field: string, value: any) {
-    const slots = [...schedule.slots];
-    (slots[index] as any)[field] = value;
-    setSchedule({ ...schedule, slots });
-  }
-
-  function removeScheduleSlot(index: number) {
-    const slot = schedule.slots[index];
-    const slots = schedule.slots.filter((_, i) => i !== index);
-    const items = schedule.items.filter((item) => item.slotId !== slot.id);
-    setSchedule({ ...schedule, slots, items });
-  }
-
-  function getTaskScheduleLimit(taskId: string): number {
-    const task = taskById.get(taskId) as any;
-    return Math.max(1, Number(task?.limitCount || task?.limit_count || 1));
-  }
-
-  function scheduledCountForTask(taskId: string): number {
-    return schedule.items.filter((item) => item.taskId === taskId).length;
-  }
-
-  function selectScheduleSlot(slotId: string) {
-    setActiveScheduleSlotId(slotId);
-  }
-
-  function toggleTaskInSlot(taskId: string, slotId: string) {
-    const items = [...schedule.items];
-    const existingInSlotIdx = items.findIndex((item) => item.taskId === taskId && item.slotId === slotId);
-    const maxCount = getTaskScheduleLimit(taskId);
-    if (existingInSlotIdx >= 0) {
-      items.splice(existingInSlotIdx, 1);
-    } else if (scheduledCountForTask(taskId) < maxCount) {
-      const task = taskById.get(taskId) as any;
-      items.push({ id: crypto.randomUUID(), slotId, taskId, title: task?.title });
-    } else {
-      return;
-    }
-    setSchedule({ ...schedule, items });
-    selectScheduleSlot(slotId);
-  }
-
-  function addTaskToSelectedSlot(taskId: string) {
-    const slotId = activeScheduleSlotId || schedule.slots[0]?.id || "";
-    if (!slotId) return;
-    toggleTaskInSlot(taskId, slotId);
-  }
-
-  function removeTaskFromSchedule(itemId: string) {
-    setSchedule({ ...schedule, items: schedule.items.filter((item) => item.id !== itemId) });
-  }
-
-  function handleDragStart(e: DragEvent, taskId: string) {
-    e.dataTransfer.setData("text/plain", taskId);
-    e.dataTransfer.effectAllowed = "move";
-  }
-
-  function handleSlotDrop(e: DragEvent, slotId: string) {
-    e.preventDefault();
-    const taskId = e.dataTransfer.getData("text/plain");
-    if (taskId) toggleTaskInSlot(taskId, slotId);
-    e.currentTarget.classList.remove("drag-over");
-  }
-
-  function handleSlotDragOver(e: DragEvent) {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    e.currentTarget.classList.add("drag-over");
-  }
-
-  function handleSlotDragLeave(e: DragEvent) {
-    e.currentTarget.classList.remove("drag-over");
-  }
-
-  function renderScheduleTaskCard(item: ChildScheduleData["items"][number]) {
-    const task = taskById.get(item.taskId) as any;
-    const title = task?.title || item.title || "加载中...";
-    const points = task ? (task.point_type === "earn" ? "+" : "-") + task.points : item.points;
-    return (
-      <article className={["task-card", "wall-card", "schedule-slot-task-card", task?.is_required === 1 ? "required-card" : ""].filter(Boolean).join(" ")} key={item.id}>
-        <div className="card-head wall-card-head">
-          {task ? icon(task.icon_type, task.icon_value, title) : null}
-          <div>
-            <strong>{title}</strong>
-            <small>{formatPeriod(task?.period || item.period || "daily")}</small>
-          </div>
-          <button className="icon" onClick={(e) => { e.stopPropagation(); if (item.id) removeTaskFromSchedule(item.id); }} title="移除">&times;</button>
-        </div>
-        {task?.description || item.description ? <small className="card-description">{task?.description || item.description}</small> : null}
-        <div className="card-meta">
-          {points !== undefined && <span className={task?.point_type === "spend" ? "negative" : "positive"}>{points} 积分</span>}
-          {task && <span>{scheduledCountForTask(task.id)}/{getTaskScheduleLimit(task.id)} 次</span>}
-          {(task?.is_required === 1 || item.is_required) && <span className="required-tag">须完成{task?.required_count || item.required_count || 1}次</span>}
-          {(task?.requiredPenaltyExempted || item.requiredPenaltyExempted) && <span className="exempted-tag">已豁免</span>}
-        </div>
-      </article>
-    );
-  }
-
-  function fmtMinutes(m: number) {
-    const h = Math.floor(m / 60);
-    const min = m % 60;
-    return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
-  }
-
   async function load() {
-    await Promise.all([loadDashboard(), loadSchedule()]);
+    await loadDashboard();
   }
 
   useEffect(() => {
     void loadDashboard();
-    void loadSchedule();
     pollingRef.current = window.setInterval(() => void loadDashboard(), REFRESH_INTERVAL_MS);
     function onVisibility() {
       if (document.hidden) {
@@ -705,13 +516,6 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
     if (activeTab === "warehouse") void loadWarehouse();
   }, [activeTab]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(`task-wall-schedule:${me.id}`, showScheduleOnWall ? "1" : "0");
-    } catch {
-      // Ignore storage quota failures
-    }
-  }, [me.id, showScheduleOnWall]);
 
   useEffect(() => {
     if (dragStateRef.current || taskOrderSavingRef.current) return;
@@ -726,15 +530,6 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
     setTaskOrderIds(next);
   }, [taskOrderKey]);
 
-  useEffect(() => {
-    if (!schedule.slots.length) {
-      if (activeScheduleSlotId) setActiveScheduleSlotId("");
-      return;
-    }
-    if (!activeScheduleSlotId || !schedule.slots.some((slot) => slot.id === activeScheduleSlotId)) {
-      setActiveScheduleSlotId(schedule.slots[0].id || "");
-    }
-  }, [schedule.slots, activeScheduleSlotId]);
 
   useEffect(() => {
     if (ledgerOpen) void api<LedgerResponse>("/points/ledger").then((data) => setLedger(data.items)).catch(() => setLedger([]));
@@ -824,7 +619,6 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
         { value: "rewards", label: "奖励", icon: <Gift /> },
         ...(dash.growth && !dash.growth.settings.off ? [{value:"partner",label:"伙伴",icon:<PawPrint/>}] : []),
         { value: "warehouse", label: "仓库", icon: <Package /> },
-        { value: "schedule", label: "日程", icon: <Calendar /> }
       ]}
       activeNavigation={activeTab}
       onNavigate={(value) => {if(value!=="tasks")setRound(null);setActiveTab(value as typeof activeTab)}}
@@ -845,7 +639,6 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
         </button>
       </section>
       <FeedbackToast message={message} error={error} onDismiss={() => { setMessage(""); setError(""); }} />
-      {scheduleError && <div className="error" role="alert">{scheduleError}<button type="button" className="secondary" onClick={() => void loadSchedule()}>重试日程</button></div>}
       {error && <div className="actions" style={{ justifyContent: "center", marginBottom: "0.5rem" }}><button className="secondary" onClick={() => void load()}>重试</button></div>}
 
       {dash.growth && !round && ((activeTab==="tasks"&&!dash.growth.settings.pauseGuide) || activeTab==="partner") && <Growth key={me.id+dash.growth.day+activeTab} dash={dash} reload={reloadAfterGrowth} house={activeTab==="partner"&&!dash.growth.settings.off} openHouse={()=>setActiveTab("partner")}/>}
@@ -886,7 +679,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
         <div className="grid">
           <section className="panel child-panel">
             <div className="panel-title task-wall-title">
-              <ClipboardCheck /><h2>任务墙</h2>{!round && !showScheduleOnWall && <small className="task-wall-sort-hint">长按或用按钮排序</small>}
+              <ClipboardCheck /><h2>任务墙</h2>{!round && <small className="task-wall-sort-hint">长按或用按钮排序</small>}
               {typeof speechSynthesis !== "undefined" && (
                 <label className="toggle">
                   <input type="checkbox" checked={readTitles} onChange={(e) => setReadTitles(e.target.checked)} />
@@ -894,15 +687,10 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
                 </label>
               )}
               {!round && <button id="start-round" className="secondary" disabled={!sortedTasks.some((t) => t.canSubmit)} onClick={startRound}>逐项打卡</button>}
-              <label className="toggle schedule-wall-toggle">
-                <input type="checkbox" disabled={!!round} checked={showScheduleOnWall} onChange={(e) => setShowScheduleOnWall(e.target.checked)} />
-                <span>日程表显示</span>
-              </label>
             </div>
             {round ? (
               <section className="stack round-view">
                 <h3 tabIndex={-1} ref={roundTitle}>{currentTask ? "第 " + (round.total - round.ids.length + 1) + " 项，共 " + round.total + " 项 · " + currentTask.title : "本轮已看完"}</h3>
-                {currentTask && showScheduleOnWall && <small>{schedule.slots.filter((slot) => schedule.items.some((i) => i.slotId === slot.id && i.taskId === currentTask.id)).map((slot) => slot.title || fmtMinutes(slot.startMinutes)).join(" · ") || "未安排任务"}</small>}
                 {currentTask && renderTaskCard(currentTask)}
                 <div className="actions">
                   {currentTask && <button disabled={!!busy} className="secondary" onClick={() => advance(currentTask.id, true)}>稍后做</button>}
@@ -910,7 +698,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
                   <button className="secondary" disabled={!!busy} onClick={() => { returnTask.current = currentTask?.id || returnTask.current; setRound(null); }}>返回任务墙</button>
                 </div>
               </section>
-            ) : !showScheduleOnWall ? (
+            ) : (
               <div className="child-tab-list stack">
                 {taskSets.map((set: any) => {
                   const members = sortedTasks.filter((task: any) => task.taskSetId === set.id);
@@ -957,49 +745,6 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
                   </section>
                 ) : null}
                 {!sortedTasks.length && <Empty text="暂无任务" />}
-              </div>
-            ) : (
-              <div className="schedule-wall-groups child-tab-list">
-                {schedule.slots.length === 0 && <Empty text="暂无日程安排，请先到日程表设置中添加时段" />}
-                {schedule.slots.map((slot) => {
-                  if (!slot.id) return null;
-                  const planText = (slot.planText || "").trim();
-                  const tasksInSlot = schedule.items
-                    .filter((item) => item.slotId === slot.id)
-                    .map((item) => taskById.get(item.taskId))
-                    .filter(Boolean);
-                  return (
-                    <section className="schedule-wall-group" key={slot.id}>
-                      <div className="schedule-wall-group-title">
-                        <strong>{slot.title || "未命名时段"}</strong>
-                        <span>{fmtMinutes(slot.startMinutes)} - {fmtMinutes(slot.endMinutes)}</span>
-                      </div>
-                      {planText && (
-                        <div className="schedule-wall-plan">
-                          <span>计划</span>
-                          <div className="schedule-plan-text" style={{ whiteSpace: "pre-wrap" }}>{planText}</div>
-                        </div>
-                      )}
-                      {tasksInSlot.length ? (
-                        <div className="wall-grid schedule-wall-grid">
-                          {tasksInSlot.map((task: any) => renderTaskCard(task))}
-                        </div>
-                      ) : <Empty text="这个时段暂无任务" />}
-                    </section>
-                  );
-                })}
-                {(() => {
-                  const unscheduledTasks = sortedTasks.filter((task: any) => !scheduledTaskIds.has(task.id));
-                  if (!unscheduledTasks.length) return null;
-                  return (
-                    <section className="schedule-wall-group">
-                      <div className="schedule-wall-group-title"><strong>未安排任务</strong><span>{unscheduledTasks.length} 项</span></div>
-                      <div className="wall-grid schedule-wall-grid">
-                        {unscheduledTasks.map((task: any) => renderTaskCard(task))}
-                      </div>
-                    </section>
-                  );
-                })()}
               </div>
             )}
           </section>
@@ -1081,97 +826,6 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
         </section>
       )}
 
-      {activeTab === "schedule" && (
-        <section className="panel child-panel">
-          <div className="panel-title compact-title">
-            <Calendar /><h2>我的日程表设置</h2>
-            <div className="actions" style={{ gap: "0.5rem" }}>
-              <button className="secondary" onClick={addScheduleSlot}>添加时段</button>
-              <button className="primary" disabled={!scheduleLoaded || !!scheduleError || busy === "schedule:save"} onClick={() => void saveSchedule()}>{busy === "schedule:save" ? "保存中..." : "保存日程"}</button>
-            </div>
-          </div>
-          <div className="schedule-layout">
-            <div className="schedule-slots">
-              {schedule.slots.length === 0 && <Empty text="暂无时段，请添加" />}
-              {schedule.slots.map((slot, index) => {
-                if (!slot.id) return null;
-                const slotId = slot.id;
-                const slotItems = schedule.items.filter((item) => item.slotId === slotId);
-                return (
-                  <article className={`schedule-slot-card ${activeScheduleSlotId === slotId ? "is-active" : ""}`} key={slotId} onClick={() => selectScheduleSlot(slotId)}>
-                    <div className="schedule-slot-header">
-                      <input className="schedule-slot-title-input" placeholder="时段名称" value={slot.title} onChange={(e) => updateScheduleSlot(index, "title", e.target.value)} onFocus={() => selectScheduleSlot(slotId)} />
-                      <div className="schedule-time-inputs">
-                        <input type="time" value={fmtMinutes(slot.startMinutes)} onChange={(e) => { const [h, m] = e.target.value.split(":").map(Number); updateScheduleSlot(index, "startMinutes", h * 60 + m); }} onFocus={() => selectScheduleSlot(slotId)} />
-                        <span>至</span>
-                        <input type="time" value={fmtMinutes(slot.endMinutes)} onChange={(e) => { const [h, m] = e.target.value.split(":").map(Number); updateScheduleSlot(index, "endMinutes", h * 60 + m); }} onFocus={() => selectScheduleSlot(slotId)} />
-                      </div>
-                      <button className="icon" style={{ color: "var(--danger, #e53e3e)" }} onClick={(e) => { e.stopPropagation(); removeScheduleSlot(index); }} title="删除时段">&times;</button>
-                    </div>
-                    <div className="schedule-slot-section">
-                      <div className="schedule-slot-section-title">计划</div>
-                      <textarea
-                        className="schedule-plan-editor"
-                        rows={3}
-                        placeholder="输入这个时段的计划（纯文本，支持换行）"
-                        value={slot.planText || ""}
-                        onClick={(e) => { e.stopPropagation(); selectScheduleSlot(slotId); }}
-                        onFocus={() => selectScheduleSlot(slotId)}
-                        onChange={(e) => updateScheduleSlot(index, "planText", e.target.value)}
-                      />
-                    </div>
-                    <div className="schedule-slot-section">
-                      <div className="schedule-slot-section-title">可完成任务</div>
-                      <div
-                        className="schedule-slot-items"
-                        onDragOver={handleSlotDragOver}
-                        onDragLeave={handleSlotDragLeave}
-                        onDrop={(e) => handleSlotDrop(e, slotId)}
-                      >
-                        {slotItems.length === 0 && <small className="muted">拖拽或点击任务到此处</small>}
-                        {slotItems.map((item) => renderScheduleTaskCard(item))}
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-            <aside className="schedule-shared-pool" aria-label="任务卡片池">
-              <div className="schedule-pool-title">
-                <strong>任务卡片池</strong>
-                <span>{selectedScheduleSlot ? `当前：${selectedScheduleSlot.title || "未命名时段"}` : "请先选择时段"}</span>
-              </div>
-              <div className="schedule-slot-tasks-pool">
-                {availableScheduleTasks.length ? availableScheduleTasks.map((task: any) => {
-                  const used = scheduledCountForTask(task.id);
-                  const maxCount = getTaskScheduleLimit(task.id);
-                  return (
-                    <div
-                      key={task.id}
-                      className="schedule-task-chip"
-                      draggable
-                      onDragStart={(e) => handleDragStart(e, task.id)}
-                      onClick={() => addTaskToSelectedSlot(task.id)}
-                      title={`${task.title}（已安排 ${used}/${maxCount} 次）`}
-                    >
-                      {icon(task.icon_type, task.icon_value, task.title)}
-                      <div className="schedule-chip-info">
-                        <span className="schedule-chip-title">{task.title}</span>
-                        <span className="schedule-chip-meta">
-                          <span className={task.point_type === "earn" ? "positive" : "negative"}>
-                            {task.point_type === "earn" ? "+" : "-"}{task.points}
-                          </span>
-                          {maxCount > 1 && <span className="chip-count-badge">{used}/{maxCount}</span>}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                }) : <Empty text="本周期可安排次数已用完" />}
-              </div>
-            </aside>
-          </div>
-        </section>
-      )}
 
       {ledgerOpen && <LedgerModal historyIncomplete={historyIncomplete} title="我的积分清单" rows={ledger} onClose={() => setLedgerOpen(false)} />}
 
@@ -1181,7 +835,7 @@ export function ChildApp({ me, refresh }: { me: NonNullable<Me>; refresh: () => 
             <div className="panel-title daily-review-title"><Star /><div><h2>昨日表现回顾</h2><small>{dailyReview.reviewDate} · {dailyReview.timezoneLabel}</small></div></div>
             <p>
               {dailyReviewPraise.length ? "昨天你获得了 " + dailyReviewPraise.length + " 次表扬。" : dailyReview.totals.gained > 0 ? "昨天你获得了 " + dailyReview.totals.gained + " 积分。" : "一起看看昨天的记录。"}
-              {sortedTasks.some((t) => t.canSubmit) ? "今天可以先做「" + sortedTasks.find((t) => t.canSubmit).title + "」。" : "今天可以先看看日程表。"}
+              {sortedTasks.some((t) => t.canSubmit) ? "今天可以先做「" + sortedTasks.find((t) => t.canSubmit).title + "」。" : "今天的任务都处理好啦。"}
             </p>
             <div className="daily-review-totals">
               <span><small>净变化</small><strong className={dailyReview.totals.net >= 0 ? "positive" : "negative"}>{dailyReview.totals.net >= 0 ? "+" : ""}{dailyReview.totals.net}</strong></span>

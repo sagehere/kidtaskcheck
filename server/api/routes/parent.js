@@ -15,7 +15,7 @@ import {
     processCartoonReportJobs,
     publicCartoonJob
 } from "../ai/index.js";
-import { renderChildExportPrint, renderChildGrowthReport, renderChildSchedulePrint } from "../lib/reports.js";
+import { renderChildExportPrint, renderChildGrowthReport } from "../lib/reports.js";
 import {
     INPUT_RULES,
     REPORT_CONTENT_SECTION_KEYS,
@@ -636,11 +636,6 @@ ON CONFLICT(parent_id) DO UPDATE SET base_url=excluded.base_url, api_key=exclude
     if (childExport && method === "GET") {
         const a = requireRole(actor, ["parent", "parent_delegate"]);
         return renderChildExportPrint(env, a.id, childExport[1]);
-    }
-    const childSchedulePrint = path.match(/^\/children\/([^/]+)\/schedule-print$/);
-    if (childSchedulePrint && method === "GET") {
-        const a = requireRole(actor, ["parent", "parent_delegate"]);
-        return renderChildSchedulePrint(env, a.id, childSchedulePrint[1]);
     }
     const childReport = path.match(/^\/children\/([^/]+)\/report$/);
     if (childReport && method === "GET") {

@@ -9,6 +9,7 @@ export type Child = {
   display_name: string;
   status: string;
   balance?: number;
+  growthPending?: number;
   ai_enabled?: number;
   gender?: string;
   birth_date?: string | null;
@@ -167,7 +168,6 @@ export type ReportGrowthSections = {
   rewards: boolean;
   feedback: boolean;
   achievements: boolean;
-  scheduleTemplate: boolean;
 };
 export type CartoonReportResponse = {
   id?: string;
@@ -185,29 +185,6 @@ export type CartoonReportResponse = {
   updatedAt?: string;
   completedAt?: string;
 };
-export type ChildScheduleSlot = {
-  id?: string;
-  title: string;
-  planText?: string;
-  planHtml?: string;
-  startMinutes: number;
-  endMinutes: number;
-  sort_order?: number;
-};
-export type ChildScheduleItem = {
-  id?: string;
-  slotId: string;
-  taskId: string;
-  title?: string;
-  points?: number;
-  period?: string;
-  category_name?: string;
-  is_required?: number;
-  required_count?: number;
-  description?: string;
-  requiredPenaltyExempted?: boolean;
-};
-export type ChildScheduleData = { slots: ChildScheduleSlot[]; items: ChildScheduleItem[] };
 export const REFRESH_INTERVAL_MS = 12000;
 export const DEFAULT_WEEKDAYS = [1, 2, 3, 4, 5, 6, 0];
 export const WEEKDAY_OPTIONS = [

@@ -14,7 +14,7 @@ await bootstrap(env,undefined,false);
 const hash=await hashPassword('audit-local-only');
 DB.prepare("INSERT INTO users (id,username,password_hash,role,display_name) VALUES ('qa-parent','audit-parent',?,'parent','测试家长')").bind(hash).run();
 DB.prepare("INSERT INTO children (id,parent_id,username,password_hash,display_name,daily_review_enabled) VALUES ('qa-child','qa-parent','audit-child',?,'测试孩子',0)").bind(hash).run();
-DB.exec("INSERT INTO task_categories (id,owner_id,name) VALUES ('qa-category','qa-parent','测试分类'); INSERT INTO tasks (id,parent_id,category_id,title,period,point_type,points,limit_count,is_required,required_count,required_penalty_points,submission_deadline_json) VALUES ('qa-task','qa-parent','qa-category','阅读并记录今天的新发现','daily','earn',5,2,1,1,2,'{\"time\":\"21:30\"}'); INSERT INTO task_assignees VALUES ('qa-task','qa-child'); INSERT INTO child_schedule_slots (id,child_id,title,start_minutes,end_minutes,sort_order,plan_html) VALUES ('qa-slot','qa-child','放学后的计划',960,1020,0,'<p>先阅读，再整理书包</p>')");
+DB.exec("INSERT INTO task_categories (id,owner_id,name) VALUES ('qa-category','qa-parent','测试分类'); INSERT INTO tasks (id,parent_id,category_id,title,period,point_type,points,limit_count,is_required,required_count,required_penalty_points,submission_deadline_json) VALUES ('qa-task','qa-parent','qa-category','阅读并记录今天的新发现','daily','earn',5,2,1,1,2,'{\"time\":\"21:30\"}'); INSERT INTO task_assignees VALUES ('qa-task','qa-child')");
 if(process.env.GROWTH_AUDIT==="1"){
   DB.exec("UPDATE tasks SET submission_deadline_json='{}',title='任务01'; INSERT INTO task_categories (id,owner_id,name) VALUES ('qa-extra','qa-parent','其他待检查')");
   const groups={};

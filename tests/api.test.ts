@@ -586,13 +586,12 @@ describe("Parent report content settings", () => {
   });
 });
 
-describe("Child schedule plan text", () => {
+describe("Child reports", () => {
   let env: any;
   let pid: string;
   let cid: string;
   let tid: string;
   const parentActor = () => ({ type: "user", role: "parent", id: pid, displayName: "Parent" });
-  const childActor = () => ({ type: "child", role: "child", id: cid, parent_id: pid, parentId: pid, displayName: "Child" });
   beforeEach(async () => {
     env = resetTestEnv();
     await ensureAdmin(env);
@@ -605,32 +604,13 @@ describe("Child schedule plan text", () => {
     env.DB.prepare("INSERT INTO tasks (id, parent_id, category_id, title, points, period, limit_count, point_type, enabled_weekdays, description) VALUES (?, ?, 'sched-cat', 'Read', 5, 'daily', 3, 'earn', '[1,2,3,4,5,6,0]', 'Read quietly')").bind(tid, pid).run();
     env.DB.prepare("INSERT INTO task_assignees (task_id, child_id) VALUES (?, ?)").bind(tid, cid).run();
   });
-  it("saves sanitized plain-text plan and includes it escaped in schedule print", async () => {
-    const slotId = id();
-    const save = await safe(handleChildRoutes, "/child-schedule", "PUT", makeRequest("PUT", "/child-schedule", { slots: [{ id: slotId, title: "Morning", startMinutes: 480, endMinutes: 540, planHtml: "<p><strong>Read</strong><script>alert(1)</script></p>" }], items: [{ id: id(), slotId, taskId: tid }] }), env, childActor());
-    expect(save!.status).toBe(200);
-    const loaded = await safe(handleChildRoutes, "/child-schedule", "GET", makeRequest("GET", "/child-schedule"), env, childActor());
-    const body = await loaded!.json();
-    expect(body.data.slots[0].planText).toBe("Read");
-    expect(body.data.slots[0].plan_html).toBe("Read");
-    const print = await safe(handleParentRoutes, `/children/${cid}/schedule-print`, "GET", makeRequest("GET", `/children/${cid}/schedule-print`), env, parentActor());
-    const html = await print!.text();
-    expect(html).toContain("@page{size:A4");
-    expect(html).toContain("<h3>计划</h3>");
-    expect(html).toContain("Read");
-    expect(html).toContain("print-task-card");
-    expect(html).not.toContain("<script>");
-  });
-  it("includes schedule plans in weekly reports", async () => {
-    const slotId = id();
-    await safe(handleChildRoutes, "/child-schedule", "PUT", makeRequest("PUT", "/child-schedule", { slots: [{ id: slotId, title: "Evening", startMinutes: 1140, endMinutes: 1200, planText: "Review notes" }], items: [{ id: id(), slotId, taskId: tid }] }), env, childActor());
-    const req = makeRequest("GET", `/children/${cid}/report?period=weekly&anchor=2026-06-03T00:00:00.000Z`);
-    const report = await safe(handleParentRoutes, `/children/${cid}/report`, "GET", req, env, parentActor(), new URL(req.url));
-    const html = await report!.text();
-    expect(html).toContain("@page{size:A4");
-    expect(html).toContain("当前日程模板（参考）");
-    expect(html).toContain("Review notes");
-    expect(html).toContain("print-task-card");
+  it("retires both schedule endpoints and the print action", async () => {
+    const actor = {type:"child",role:"child",id:cid,parent_id:pid,parentId:pid,displayName:"Child"};
+    for(const method of ["GET","PUT"]) {
+      expect(await handleChildRoutes("/child-schedule", method, makeRequest(method,"/child-schedule"), env, actor)).toBeNull();
+    }
+    const path = `/children/${cid}/schedule-print`;
+    expect(await handleParentRoutes(path,"GET",makeRequest("GET",path),env,parentActor())).toBeNull();
   });
   it("reports reviewed approval rate, localized details, and previous-period comparison", async () => {
     const approvedId = id();

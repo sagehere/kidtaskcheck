@@ -9,13 +9,11 @@ import {
   hashSessionToken,
   isPrivateIp,
   isPrivateUrl,
-  sanitizeSchedulePlanText,
   validatePasswordStrength,
   verifyPassword
 } from "../server/api/lib/security.js";
 import { ensureAdmin, hardDeleteSoftDeleted, id, sessionCookie, validateNonGetRequest } from "../server/api/utils.js";
 import { handleAuthRoutes } from "../server/api/routes/auth.js";
-import { handleChildRoutes } from "../server/api/routes/child.js";
 import { handleParentRoutes } from "../server/api/routes/parent.js";
 import { handleApiRequest } from "../server/api/router.mjs";
 import { getParentAiServiceConfig } from "../server/api/ai/cache.js";
@@ -46,44 +44,6 @@ describe("Security Hardening", () => {
     const pw = await hashPassword("secret123");
     env.DB.prepare("INSERT INTO users (id, username, password_hash, role, display_name) VALUES (?, 'sec-parent', ?, 'parent', 'Parent')").bind(parentId, pw).run();
     env.DB.prepare("INSERT INTO children (id, parent_id, username, password_hash, display_name, status) VALUES (?, ?, 'sec-child', ?, 'Child', 'active')").bind(childId, parentId, pw).run();
-  });
-
-  it("blocks stored XSS payloads in child schedule plans and escapes them in schedule print HTML with CSP header", async () => {
-    const childActor = { type: "child", role: "child", id: childId, parent_id: parentId, parentId, displayName: "Child" };
-    const parentActor = { type: "user", role: "parent", id: parentId, displayName: "Parent" };
-    const payload = '<img/src=x/onerror=alert(1)><script>evil()</script>Read <b>math</b> & "notes"';
-    const sanitized = sanitizeSchedulePlanText(payload);
-    expect(sanitized).not.toContain("<img");
-    expect(sanitized).not.toContain("<script");
-    expect(sanitized).not.toContain("onerror");
-    expect(sanitized).toContain("Read");
-
-    const saveRes = await handleChildRoutes(
-      "/child-schedule",
-      "PUT",
-      req("PUT", "/child-schedule", {
-        slots: [{ id: "slot-xss", title: "Morning", startMinutes: 480, endMinutes: 540, planText: payload }],
-        items: []
-      }),
-      env,
-      childActor
-    );
-    expect(saveRes!.status).toBe(200);
-
-    const printRes = await handleParentRoutes(
-      `/children/${childId}/schedule-print`,
-      "GET",
-      req("GET", `/children/${childId}/schedule-print`),
-      env,
-      parentActor
-    );
-    expect(printRes!.status).toBe(200);
-    expect(printRes!.headers.get("content-security-policy")).toContain("default-src 'none'");
-    expect(printRes!.headers.get("x-content-type-options")).toBe("nosniff");
-    const html = await printRes!.text();
-    expect(html).not.toContain("<script>");
-    expect(html).not.toContain("onerror");
-    expect(html).toContain("&amp;");
   });
 
   it("blocks IPv6 loopback, IPv4-mapped IPv6, 0.0.0.0, CGNAT, and decimal IPv4 SSRF bypasses", async () => {

@@ -1,7 +1,6 @@
 import { normalizeTaskSubmissionDeadline, normalizeWeekdays, reportWindowRange, submissionDeadlineText } from "../../../src/lib/domain.js";
 import { aiReportConfigHash, collectReportComparison, ensureAiReportCommentaries, getParentAiServiceConfig, previousCompletedReportRange } from "../ai/index.js";
 import {
-    ensureChildScheduleSchema,
     ensureRequiredTaskSchema,
     escapeHtml,
     fail,
@@ -10,12 +9,11 @@ import {
     localTimeText,
     normalizeCompletionStandards,
     nowIso,
-    sanitizeSchedulePlanText,
     timezoneOffsetMinutes,
     withSecurityHeaders
 } from "../utils.js";
 
-const PRINT_A4_STYLE = '@page{size:A4;margin:12mm}*{box-sizing:border-box}body{font-family:"Microsoft YaHei",Arial,sans-serif;margin:32px;color:#1f2933;line-height:1.5}button{margin-bottom:16px}h1{margin:0 0 8px}h2{margin-top:24px;border-bottom:2px solid #111;padding-bottom:6px}table{width:100%;border-collapse:collapse;margin-top:12px;page-break-inside:auto}th,td{border:1px solid #999;padding:7px;text-align:left;vertical-align:top}th{background:#f0f0f0}tr{break-inside:avoid}.print-card-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px}.print-task-card{border:1px solid #a7b0c0;border-radius:6px;padding:8px;background:#f8fafc;break-inside:avoid;page-break-inside:avoid}.print-task-card strong{display:block}.print-task-card small{display:block;color:#64748b}.print-plan{border:1px solid #cbd5e1;border-radius:6px;padding:8px;min-height:36px;background:#fff;white-space:pre-wrap}.schedule-print-slot{break-inside:avoid;page-break-inside:avoid;margin-top:14px}.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:18px 0}.summary div{border:1px solid #999;padding:10px}.summary strong{display:block;font-size:24px}.attention{background:#fff7ed;border-left:4px solid #f97316;padding:12px 16px;margin:18px 0}.ai-commentary{background:#f0f4ff;border-left:4px solid #6366f1;padding:16px 20px;margin:18px 0;border-radius:4px}.ai-commentary h2{margin:0 0 8px;border:none;padding:0}.ai-commentary p{margin:4px 0;line-height:1.8;white-space:pre-line}.ai-commentary .note{font-size:12px;color:#888;margin-top:8px}@media print{button{display:none}body{margin:0}.summary{grid-template-columns:repeat(3,1fr)}table,.print-task-card,.schedule-print-slot{break-inside:avoid;page-break-inside:avoid}}';
+const PRINT_A4_STYLE = '@page{size:A4;margin:12mm}*{box-sizing:border-box}body{font-family:"Microsoft YaHei",Arial,sans-serif;margin:32px;color:#1f2933;line-height:1.5}button{margin-bottom:16px}h1{margin:0 0 8px}h2{margin-top:24px;border-bottom:2px solid #111;padding-bottom:6px}table{width:100%;border-collapse:collapse;margin-top:12px;page-break-inside:auto}th,td{border:1px solid #999;padding:7px;text-align:left;vertical-align:top}th{background:#f0f0f0}tr{break-inside:avoid}.print-card-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px}.print-task-card{border:1px solid #a7b0c0;border-radius:6px;padding:8px;background:#f8fafc;break-inside:avoid;page-break-inside:avoid}.print-task-card strong{display:block}.print-task-card small{display:block;color:#64748b}.print-plan{border:1px solid #cbd5e1;border-radius:6px;padding:8px;min-height:36px;background:#fff;white-space:pre-wrap}.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:18px 0}.summary div{border:1px solid #999;padding:10px}.summary strong{display:block;font-size:24px}.attention{background:#fff7ed;border-left:4px solid #f97316;padding:12px 16px;margin:18px 0}.ai-commentary{background:#f0f4ff;border-left:4px solid #6366f1;padding:16px 20px;margin:18px 0;border-radius:4px}.ai-commentary h2{margin:0 0 8px;border:none;padding:0}.ai-commentary p{margin:4px 0;line-height:1.8;white-space:pre-line}.ai-commentary .note{font-size:12px;color:#888;margin-top:8px}@media print{button{display:none}body{margin:0}.summary{grid-template-columns:repeat(3,1fr)}table,.print-task-card,}';
 
 const PERIOD_LABELS = { none: "不限周期", daily: "每日", weekly: "每周", monthly: "每月", once: "一次性" };
 const WEEKDAY_LABELS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
@@ -40,19 +38,6 @@ function completionStandards(row) {
     } catch {
         return [];
     }
-}
-
-function scheduleTaskCardHtml(item) {
-    const meta = `${escapeHtml(item.category_name || "未分类")} · ${escapeHtml(periodText(item.period))}最多${Number(item.limit_count || 1)}次 · ${Number(item.points || 0)}分${item.is_required ? ` · 必做${Number(item.required_count || 1)}次` : ""}`;
-    const description = item.description ? `<small>${escapeHtml(item.description)}</small>` : "";
-    return `<div class="print-task-card"><strong>${escapeHtml(item.title)}</strong><small>${meta}</small>${description}</div>`;
-}
-
-function schedulePlanBlockHtml(slot) {
-    const plain = sanitizeSchedulePlanText(slot.plan_html || "");
-    return plain
-        ? `<div class="print-plan">${escapeHtml(plain)}</div>`
-        : '<div class="print-plan"><span style="color:#777">暂无计划</span></div>';
 }
 
 export async function renderChildExportPrint(env, parentId, childId) {
@@ -108,41 +93,6 @@ ORDER BY r.cost_points, r.created_at DESC`).bind(child.id, parentId).all(),
     return htmlResponse(visibleHtml);
 }
 
-export async function renderChildSchedulePrint(env, parentId, childId) {
-    await Promise.all([ensureRequiredTaskSchema(env), ensureChildScheduleSchema(env)]);
-    const child = await env.DB.prepare("SELECT id, display_name FROM children WHERE id=? AND parent_id=? AND deleted_at IS NULL")
-        .bind(childId, parentId).first();
-    if (!child) return fail("NOT_FOUND", "孩子账号不存在", 404);
-    const slots = (await env.DB.prepare("SELECT * FROM child_schedule_slots WHERE child_id=? ORDER BY sort_order, created_at").bind(child.id).all()).results;
-    const slotIds = slots.map((s) => s.id);
-    let items = [];
-    if (slotIds.length) {
-        const placeholders = slotIds.map(() => "?").join(",");
-        items = (await env.DB.prepare(`SELECT csi.*, t.title, t.points, t.period, t.limit_count, t.is_required, t.required_count, t.description, tc.name category_name
-FROM child_schedule_items csi
-JOIN tasks t ON t.id=csi.task_id
-LEFT JOIN task_categories tc ON tc.id=t.category_id
-WHERE csi.slot_id IN (${placeholders}) AND csi.child_id=?
-ORDER BY csi.sort_order, csi.created_at`).bind(...slotIds, child.id).all()).results;
-    }
-    const scheduledTaskIds = new Set(items.map((item) => item.task_id));
-    const unscheduled = (await env.DB.prepare(`SELECT t.id, t.title, t.points, t.period, t.limit_count, t.description, tc.name category_name
-FROM tasks t
-JOIN task_assignees ta ON ta.task_id=t.id
-LEFT JOIN task_categories tc ON tc.id=t.category_id
-WHERE ta.child_id=? AND t.parent_id=? AND t.deleted_at IS NULL AND t.is_active=1
-ORDER BY tc.name, t.created_at DESC`).bind(child.id, parentId).all()).results.filter((t) => !scheduledTaskIds.has(t.id));
-    const offset = await timezoneOffsetMinutes(env);
-    const slotBlocks = slots.map((slot) => {
-        const slotItems = items.filter((item) => item.slot_id === slot.id);
-        const taskCards = slotItems.length ? `<div class="print-card-grid">${slotItems.map(scheduleTaskCardHtml).join("")}</div>` : '<p style="color:#777">暂无可完成任务</p>';
-        return `<section class="schedule-print-slot"><h2>${escapeHtml(fmtTime(slot.start_minutes))} - ${escapeHtml(fmtTime(slot.end_minutes))} ${escapeHtml(slot.title || "未命名时段")}</h2><h3>计划</h3>${schedulePlanBlockHtml(slot)}<h3>可完成任务</h3>${taskCards}</section>`;
-    });
-    const unscheduledHtml = unscheduled.length ? `<h2>未安排任务</h2><div class="print-card-grid">${unscheduled.map(scheduleTaskCardHtml).join("")}</div>` : "";
-    const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(child.display_name)} 当前日程模板</title><style>${PRINT_A4_STYLE}</style></head><body><button onclick="window.print()">打印</button><h1>${escapeHtml(child.display_name)} 当前日程模板</h1><p>这是当前每日安排模板，并非历史执行记录；导出时间：${escapeHtml(localTimeText(nowIso(), offset))}</p>${slots.length ? slotBlocks.join("") : "<p>暂无日程安排</p>"}${unscheduledHtml}</body></html>`;
-    return htmlResponse(html);
-}
-
 export async function renderChildGrowthReport(env, parentId, childId, url) {
     const child = await env.DB.prepare("SELECT id, display_name, ai_enabled, gender, birth_date, parent_id FROM children WHERE id=? AND parent_id=? AND deleted_at IS NULL")
         .bind(childId, parentId).first();
@@ -155,20 +105,6 @@ export async function renderChildGrowthReport(env, parentId, childId, url) {
     const periodKey = range.label;
     const reportData = await collectReportComparison(env, child, period, range, offset);
     const { ledger, tasks, rewards, feedback, achievements, requiredEvents, summary, previousSummary, pointBreakdown } = reportData;
-    await ensureChildScheduleSchema(env);
-    const scheduleSlots = (await env.DB.prepare("SELECT * FROM child_schedule_slots WHERE child_id=? ORDER BY sort_order, created_at").bind(child.id).all()).results;
-    const scheduleItems = scheduleSlots.length
-        ? (await env.DB.prepare(`SELECT csi.*, t.title, t.points, t.period, t.limit_count, t.is_required, t.required_count, t.description, tc.name category_name
-FROM child_schedule_items csi
-JOIN tasks t ON t.id=csi.task_id
-LEFT JOIN task_categories tc ON tc.id=t.category_id
-WHERE csi.child_id=? ORDER BY csi.sort_order, csi.created_at`).bind(child.id).all()).results
-        : [];
-    const scheduleSection = scheduleSlots.length ? `<h2>当前日程模板（参考）</h2><p>以下为当前每日安排，不代表本报告周期的历史执行记录。</p>${scheduleSlots.map((slot) => {
-        const slotItems = scheduleItems.filter((item) => item.slot_id === slot.id);
-        const taskCards = slotItems.length ? `<div class="print-card-grid">${slotItems.map(scheduleTaskCardHtml).join("")}</div>` : '<p style="color:#777">暂无可完成任务</p>';
-        return `<section class="schedule-print-slot"><h3>${escapeHtml(fmtTime(slot.start_minutes))} - ${escapeHtml(fmtTime(slot.end_minutes))} ${escapeHtml(slot.title || "未命名时段")}</h3><h4>计划</h4>${schedulePlanBlockHtml(slot)}<h4>可完成任务</h4>${taskCards}</section>`;
-    }).join("")}` : "";
     const tableHtml = (headers, rows) => `<table><thead><tr>${headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead><tbody>${rows.length ? rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`).join("") : `<tr><td colspan="${headers.length}">暂无记录</td></tr>`}</tbody></table>`;
     const reportTitle = period === "monthly" ? "月度报告" : "周度报告";
     const rateText = (value) => (value === null || value === undefined ? "暂无已审核记录" : `${value}%`);
@@ -225,7 +161,7 @@ WHERE csi.child_id=? ORDER BY csi.sort_order, csi.created_at`).bind(child.id).al
         ["批评", summary.criticismCount, previousSummary.criticismCount, deltaText(summary.criticismCount, previousSummary.criticismCount)],
         ["解锁成就", summary.achievementCount, previousSummary.achievementCount, deltaText(summary.achievementCount, previousSummary.achievementCount)]
     ];
-    const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(child.display_name)} ${reportTitle}</title><style>${PRINT_A4_STYLE}</style></head><body><button onclick="window.print()">打印</button><h1>${escapeHtml(child.display_name)} ${reportTitle}</h1><p>周期：${escapeHtml(reportDateText(range.start, offset))} 至 ${escapeHtml(reportDateText(inclusiveEnd, offset))}；生成时间：${escapeHtml(localTimeText(nowIso(), offset))}</p><div class="summary"><div><span>当前积分</span><strong>${reportData.currentBalance}</strong></div><div><span>本期净积分</span><strong>${signedText(summary.netPoints)}</strong></div><div><span>已审核通过率</span><strong>${rateText(summary.approvalRate)}</strong></div><div><span>待审核</span><strong>${summary.pending}</strong></div><div><span>任务通过</span><strong>${summary.approved}</strong></div><div><span>成就解锁</span><strong>${summary.achievementCount}</strong></div></div>${actionSection}${commentarySection}<h2>与上一周期对比</h2>${tableHtml(["指标", "本期", "上期", "变化"], comparisonRows)}<h2>任务明细</h2>${tableHtml(["任务", "分类", "状态", "实际积分", "审核意见", "提交时间"], tasks.map((item) => [item.title, item.category_name || "未分类", TASK_STATUS_LABELS[item.status] || item.status, item.status === "approved" ? signedText(item.awardedPoints) : "—", item.review_note || item.awardNote || "", localTimeText(item.submitted_at, offset)]))}<h2>分类完成</h2>${tableHtml(["分类", "通过次数"], reportData.categoryCounts)}<h2>积分来源</h2>${tableHtml(["来源", "记录数", "积分变化"], pointBreakdown.map((item) => [item.label, item.count, signedText(item.points)]))}${requiredEvents.length ? `<h2>必做任务异常</h2>${tableHtml(["任务", "周期", "实际/要求", "结果"], requiredEvents.map((item) => [item.title, item.period_key, `${item.actual_count}/${item.required_count}`, requiredStatus(item)]))}` : ""}<h2>积分明细</h2>${tableHtml(["来源", "内容", "积分变化", "时间"], ledger.map((item) => [item.sourceTypeLabel, item.sourceLabel, signedText(item.amount), item.localCreatedAt]))}<h2>奖励记录</h2>${tableHtml(["奖励", "状态", "积分影响", "申请时间"], rewards.map((item) => [item.title, REWARD_STATUS_LABELS[item.status] || item.status, signedText(rewardImpact(item)), localTimeText(item.requested_at, offset)]))}<h2>表扬与批评</h2>${tableHtml(["类型", "条款", "积分影响", "时间"], feedback.map((item) => [item.source_type === "praise" ? "表扬" : "批评", item.sourceLabel || item.note || "", signedText(item.amount), item.localCreatedAt]))}<h2>成就解锁</h2>${tableHtml(["成就", "解锁时间"], achievements.map((item) => [item.title, localTimeText(item.unlocked_at, offset)]))}${scheduleSection}</body></html>`;
+    const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(child.display_name)} ${reportTitle}</title><style>${PRINT_A4_STYLE}</style></head><body><button onclick="window.print()">打印</button><h1>${escapeHtml(child.display_name)} ${reportTitle}</h1><p>周期：${escapeHtml(reportDateText(range.start, offset))} 至 ${escapeHtml(reportDateText(inclusiveEnd, offset))}；生成时间：${escapeHtml(localTimeText(nowIso(), offset))}</p><div class="summary"><div><span>当前积分</span><strong>${reportData.currentBalance}</strong></div><div><span>本期净积分</span><strong>${signedText(summary.netPoints)}</strong></div><div><span>已审核通过率</span><strong>${rateText(summary.approvalRate)}</strong></div><div><span>待审核</span><strong>${summary.pending}</strong></div><div><span>任务通过</span><strong>${summary.approved}</strong></div><div><span>成就解锁</span><strong>${summary.achievementCount}</strong></div></div>${actionSection}${commentarySection}<h2>与上一周期对比</h2>${tableHtml(["指标", "本期", "上期", "变化"], comparisonRows)}<h2>任务明细</h2>${tableHtml(["任务", "分类", "状态", "实际积分", "审核意见", "提交时间"], tasks.map((item) => [item.title, item.category_name || "未分类", TASK_STATUS_LABELS[item.status] || item.status, item.status === "approved" ? signedText(item.awardedPoints) : "—", item.review_note || item.awardNote || "", localTimeText(item.submitted_at, offset)]))}<h2>分类完成</h2>${tableHtml(["分类", "通过次数"], reportData.categoryCounts)}<h2>积分来源</h2>${tableHtml(["来源", "记录数", "积分变化"], pointBreakdown.map((item) => [item.label, item.count, signedText(item.points)]))}${requiredEvents.length ? `<h2>必做任务异常</h2>${tableHtml(["任务", "周期", "实际/要求", "结果"], requiredEvents.map((item) => [item.title, item.period_key, `${item.actual_count}/${item.required_count}`, requiredStatus(item)]))}` : ""}<h2>积分明细</h2>${tableHtml(["来源", "内容", "积分变化", "时间"], ledger.map((item) => [item.sourceTypeLabel, item.sourceLabel, signedText(item.amount), item.localCreatedAt]))}<h2>奖励记录</h2>${tableHtml(["奖励", "状态", "积分影响", "申请时间"], rewards.map((item) => [item.title, REWARD_STATUS_LABELS[item.status] || item.status, signedText(rewardImpact(item)), localTimeText(item.requested_at, offset)]))}<h2>表扬与批评</h2>${tableHtml(["类型", "条款", "积分影响", "时间"], feedback.map((item) => [item.source_type === "praise" ? "表扬" : "批评", item.sourceLabel || item.note || "", signedText(item.amount), item.localCreatedAt]))}<h2>成就解锁</h2>${tableHtml(["成就", "解锁时间"], achievements.map((item) => [item.title, localTimeText(item.unlocked_at, offset)]))}</body></html>`;
     const visibleReportHtml = [
         [reportSections.actionItems, /<div class="attention">[\s\S]*?<\/div>/],
         [reportSections.aiCommentary, /<div class="ai-commentary">[\s\S]*?<\/div>/],
@@ -238,7 +174,6 @@ WHERE csi.child_id=? ORDER BY csi.sort_order, csi.created_at`).bind(child.id).al
         [reportSections.rewards, /<h2>奖励记录<\/h2><table>[\s\S]*?<\/table>/],
         [reportSections.feedback, /<h2>表扬与批评<\/h2><table>[\s\S]*?<\/table>/],
         [reportSections.achievements, /<h2>成就解锁<\/h2><table>[\s\S]*?<\/table>/],
-        [reportSections.scheduleTemplate, /<h2>当前日程模板（参考）<\/h2>[\s\S]*?(?=<\/body>)/]
     ].reduce((output, [included, pattern]) => (included ? output : output.replace(pattern, "")), html);
     return htmlResponse(visibleReportHtml);
 }

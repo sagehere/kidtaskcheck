@@ -615,9 +615,6 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
     window.open(`/api/children/${encodeURIComponent(child.id)}/report?period=${period}`, "_blank", "noopener,noreferrer");
   }
 
-  function exportChildSchedulePrint(child: Child) {
-    window.open(`/api/children/${encodeURIComponent(child.id)}/schedule-print`, "_blank", "noopener,noreferrer");
-  }
 
   async function pollCartoonReport(job: CartoonReportResponse, title: string, signal: AbortSignal): Promise<{ job: CartoonReportResponse; aborted: boolean }> {
     if (!job.id || job.status === "completed" || job.status === "failed") {
@@ -1060,7 +1057,6 @@ export function ParentApp({ me, refresh }: { me: NonNullable<Me>; refresh: () =>
           onPrint={exportChildPrint}
           onReport={exportChildReport}
           onCartoonReport={(child, period) => void generateCartoonReport(child, period)}
-          onSchedulePrint={exportChildSchedulePrint}
           generating={cartoonReportGenerating}
         />
       )}

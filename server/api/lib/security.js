@@ -219,22 +219,3 @@ export function clientIpFromRequest(request, env) {
     const direct = request.headers.get("x-kidtask-remote-addr")?.trim();
     return (direct || "unknown").slice(0, 100);
 }
-
-export function sanitizeSchedulePlanText(value) {
-    return String(value || "")
-        .slice(0, 10000)
-        .replace(/<\s*(script|style|iframe|object|embed|svg|math)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "")
-        .replace(/<\s*br\s*\/?\s*>/gi, "\n")
-        .replace(/<\s*\/\s*(p|div|li|h[1-6])\s*>/gi, "\n")
-        .replace(/<[^>]+>/g, "")
-        .replace(/&nbsp;/g, " ")
-        .replace(/&amp;/g, "&")
-        .replace(/&lt;/g, "<")
-        .replace(/&gt;/g, ">")
-        .replace(/&quot;/g, '"')
-        .replace(/&#39;/g, "'")
-        .replace(/\r\n?/g, "\n")
-        .replace(/\n{3,}/g, "\n\n")
-        .trim()
-        .slice(0, 2000);
-}

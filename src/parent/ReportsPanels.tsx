@@ -17,7 +17,6 @@ export const DEFAULT_REPORT_CONTENT_SETTINGS: ReportContentSettings = {
     rewards: true,
     feedback: true,
     achievements: true,
-    scheduleTemplate: true
   },
   monthly: {
     actionItems: true,
@@ -31,7 +30,6 @@ export const DEFAULT_REPORT_CONTENT_SETTINGS: ReportContentSettings = {
     rewards: true,
     feedback: true,
     achievements: true,
-    scheduleTemplate: true
   }
 };
 
@@ -52,7 +50,6 @@ function reportGrowthSettingSections() {
     { key: "rewards", label: "奖励记录" },
     { key: "feedback", label: "表扬与批评" },
     { key: "achievements", label: "成就解锁" },
-    { key: "scheduleTemplate", label: "当前日程模板" }
   ];
 }
 
@@ -61,7 +58,6 @@ export function ReportDialog({
   onPrint,
   onReport,
   onCartoonReport,
-  onSchedulePrint,
   generating,
   onClose
 }: {
@@ -69,7 +65,6 @@ export function ReportDialog({
   onPrint: (child: Child) => void;
   onReport: (child: Child, period: "weekly" | "monthly") => void;
   onCartoonReport: (child: Child, period: "weekly" | "monthly") => void;
-  onSchedulePrint: (child: Child) => void;
   generating: "" | "weekly" | "monthly";
   onClose: () => void;
 }) {
@@ -81,14 +76,11 @@ export function ReportDialog({
           <h2>报表</h2>
           <button type="button" className="secondary" onClick={onClose}>关闭</button>
         </div>
-        <p className="muted-text">{child.display_name} 的打印清单、日程表、周报和月报都从这里进入。</p>
+        <p className="muted-text">{child.display_name} 的打印清单、周报和月报都从这里进入。</p>
         <div className="report-actions stack" style={{ marginTop: 12 }}>
           <div className="report-action-row">
             <button className="primary" onClick={() => { onPrint(child); onClose(); }}>
               <Printer size={18} />打印清单
-            </button>
-            <button className="secondary" onClick={() => { onSchedulePrint(child); onClose(); }}>
-              <Printer size={18} />打印日程表
             </button>
           </div>
           <hr className="report-divider" />

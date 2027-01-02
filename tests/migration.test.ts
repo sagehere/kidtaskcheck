@@ -34,13 +34,13 @@ describe("Task 35: Migration Smoke Test", () => {
 
   it("all migration files apply sequentially on empty DB without errors", () => {
     const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith(".sql")).sort();
-    expect(files.length).toBe(51);
+    expect(files.length).toBe(52);
     expect(files).toEqual(expect.arrayContaining([
       "0045_task_batches.sql",
       "0046_delivery.sql",
       "0047_rotations.sql",
       "0048_child_leave.sql",
-      "0049_business_simplification.sql","0050_growth.sql"
+      "0049_business_simplification.sql","0050_growth.sql","0051_retire_schedule.sql"
     ]));
     const db = new SqliteTestDb();
     for (const file of files) {
@@ -146,4 +146,33 @@ describe("Task 35: Migration Smoke Test", () => {
     expect(db.prepare("SELECT name FROM __vps_migrations WHERE name = ?").bind("0002_limits_and_repeat_submissions.sql").first()).toBeTruthy();
     db.close();
   });
+});
+
+it("upgrades occupied schedules without altering tasks, submissions, ledger or companion assets", () => {
+  const db = new SqliteTestDb();
+  try {
+    for (const file of readdirSync(MIGRATIONS_DIR).filter(f=>f.endsWith(".sql") && f<"0051").sort())
+      db.exec(readFileSync(join(MIGRATIONS_DIR,file),"utf8"));
+    db.exec(`
+      INSERT INTO users(id,username,password_hash,role,display_name) VALUES('p','p','x','parent','P');
+      INSERT INTO children(id,parent_id,username,password_hash,display_name) VALUES('c','p','c','x','C');
+      INSERT INTO task_categories(id,owner_id,name) VALUES('cat','p','A');
+      INSERT INTO tasks(id,parent_id,category_id,title,period,point_type,points,limit_count) VALUES('t','p','cat','Read','daily','earn',3,1);
+      INSERT INTO task_assignees VALUES('t','c');
+      INSERT INTO task_submissions(id,parent_id,child_id,task_id,period_key,status,submitted_at) VALUES('s','p','c','t','2027-01-01','approved','2027-01-01T09:00:00Z');
+      INSERT INTO point_ledger(id,child_id,parent_id,amount,source_type,source_id) VALUES('l','c','p',3,'task','s');
+      INSERT INTO child_schedule_slots(id,child_id,title,start_minutes,end_minutes) VALUES('a','c','test',480,520);
+      INSERT INTO child_schedule_items(id,slot_id,child_id,task_id) VALUES('i','a','c','t');
+      INSERT INTO growth_profiles VALUES('p','c','{"pets":[{"id":"猫"}],"items":{"苹果":7,"小球":1}}');
+      INSERT INTO growth_events VALUES('p','c','test','2027-01-01','猫',40,15,9,'test','2027-01-01');
+    `);
+    const snapshot=()=>["users","children","tasks","task_assignees","task_submissions","point_ledger","growth_events"]
+      .map(table=>db.prepare("SELECT * FROM "+table).all().results);
+    const before=snapshot();
+    db.exec(readFileSync(join(MIGRATIONS_DIR,"0051_retire_schedule.sql"),"utf8"));
+    expect(snapshot()).toEqual(before);
+    expect(JSON.parse(db.prepare("SELECT state FROM growth_profiles").first().state)).toEqual({pets:[{id:"猫"}],items:{苹果:10,小球:1}});
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%schedule%' AND name NOT LIKE '%scheduled%'").all().results).toEqual([]);
+    expect(db.prepare("PRAGMA foreign_key_check").all().results).toEqual([]);
+  } finally { db.close(); }
 });

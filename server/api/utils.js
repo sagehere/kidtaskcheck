@@ -29,7 +29,6 @@ import {
     hashSessionToken,
     isPrivateIp,
     isPrivateUrl,
-    sanitizeSchedulePlanText,
     validatePasswordStrength,
     verifyPassword,
     withSecurityHeaders
@@ -47,7 +46,6 @@ export {
     hashSessionToken,
     isPrivateIp,
     isPrivateUrl,
-    sanitizeSchedulePlanText,
     validatePasswordStrength,
     verifyPassword,
     withSecurityHeaders
@@ -68,8 +66,6 @@ export {
     importConfig
 } from "./lib/config-port.js";
 
-export const sanitizeSchedulePlanHtml = sanitizeSchedulePlanText;
-export const schedulePlanHtmlToText = sanitizeSchedulePlanText;
 
 const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
 export const DAY_MS = 86400000;
@@ -427,30 +423,6 @@ async function ensureRequiredTaskSchemaNow(env) {
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_task_deadline_exemptions_parent ON task_submission_deadline_exemptions(parent_id, period_key)").run();
 }
 
-async function ensureChildScheduleSchemaNow(env) {
-    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS child_schedule_slots (
-  id TEXT PRIMARY KEY,
-  child_id TEXT NOT NULL REFERENCES children(id) ON DELETE CASCADE,
-  title TEXT NOT NULL DEFAULT '',
-  plan_html TEXT NOT NULL DEFAULT '',
-  start_minutes INTEGER NOT NULL,
-  end_minutes INTEGER NOT NULL,
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-)`).run();
-    await ensureColumn(env, "child_schedule_slots", "plan_html", "plan_html TEXT NOT NULL DEFAULT ''");
-    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS child_schedule_items (
-  id TEXT PRIMARY KEY,
-  slot_id TEXT NOT NULL REFERENCES child_schedule_slots(id) ON DELETE CASCADE,
-  child_id TEXT NOT NULL REFERENCES children(id) ON DELETE CASCADE,
-  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-)`).run();
-    await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_child_schedule_slots_child ON child_schedule_slots(child_id, sort_order)").run();
-    await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_child_schedule_items_slot ON child_schedule_items(slot_id, sort_order)").run();
-}
 
 async function ensureChildTaskWallOrderSchemaNow(env) {
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS child_task_wall_orders (
@@ -551,7 +523,6 @@ export function ensureOperatorAuditSchema(env) { return oncePerDb(env, "operator
 export function ensureFeedbackSchema(env) { return oncePerDb(env, "feedback-schema", () => ensureFeedbackSchemaNow(env)); }
 export function ensureAchievementSchema(env) { return oncePerDb(env, "achievement-schema", () => ensureAchievementSchemaNow(env)); }
 export function ensureRequiredTaskSchema(env) { return oncePerDb(env, "required-task-schema", () => ensureRequiredTaskSchemaNow(env)); }
-export function ensureChildScheduleSchema(env) { return oncePerDb(env, "child-schedule-schema", () => ensureChildScheduleSchemaNow(env)); }
 export function ensureChildTaskWallOrderSchema(env) { return oncePerDb(env, "child-task-wall-order-schema", () => ensureChildTaskWallOrderSchemaNow(env)); }
 export function ensureChildDailyReviewSchema(env) { return oncePerDb(env, "child-daily-review-schema", () => ensureChildDailyReviewSchemaNow(env)); }
 export function ensureParentAiServiceSettings(env) { return oncePerDb(env, "parent-ai-service-settings", () => ensureParentAiServiceSettingsNow(env)); }
@@ -608,8 +579,8 @@ export async function ensureSystemSettings(env) {
 
 export const REPORT_CONTENT_SECTION_KEYS = {
     checklist: ["taskSets", "tasks", "rewards", "feedback"],
-    weekly: ["actionItems", "aiCommentary", "comparison", "taskDetails", "categorySummary", "pointSources", "requiredTaskExceptions", "ledgerDetails", "rewards", "feedback", "achievements", "scheduleTemplate"],
-    monthly: ["actionItems", "aiCommentary", "comparison", "taskDetails", "categorySummary", "pointSources", "requiredTaskExceptions", "ledgerDetails", "rewards", "feedback", "achievements", "scheduleTemplate"]
+    weekly: ["actionItems", "aiCommentary", "comparison", "taskDetails", "categorySummary", "pointSources", "requiredTaskExceptions", "ledgerDetails", "rewards", "feedback", "achievements"],
+    monthly: ["actionItems", "aiCommentary", "comparison", "taskDetails", "categorySummary", "pointSources", "requiredTaskExceptions", "ledgerDetails", "rewards", "feedback", "achievements"]
 };
 
 export function defaultReportContentSettings() {
@@ -1080,7 +1051,6 @@ WHERE deleted_at IS NOT NULL AND deleted_at<?
   AND NOT EXISTS (SELECT 1 FROM achievements WHERE target_task_id=tasks.id)
   AND NOT EXISTS (SELECT 1 FROM task_required_penalties WHERE task_id=tasks.id)
   AND NOT EXISTS (SELECT 1 FROM task_required_settlement_progress WHERE task_id=tasks.id)
-  AND NOT EXISTS (SELECT 1 FROM child_schedule_items WHERE task_id=tasks.id)
 ${extraTaskChecks}`;
     const taskAssignees = await env.DB.prepare(`DELETE FROM task_assignees WHERE task_id IN (${taskCandidateSql})`).bind(cutoffIso).run();
     const tasks = await env.DB.prepare(`DELETE FROM tasks WHERE id IN (${taskCandidateSql})`).bind(cutoffIso).run();
@@ -1248,7 +1218,6 @@ export async function bootstrap(env, at = nowIso(), maintenance = true) {
         await ensureSystemSettings(env);
         await ensureSystemErrorLogs(env);
         await ensureAdmin(env);
-        await ensureChildScheduleSchema(env);
         await ensureChildTaskWallOrderSchema(env);
         await ensureChildDailyReviewSchema(env);
         if (maintenance) await maybeRunMaintenance(env, at);

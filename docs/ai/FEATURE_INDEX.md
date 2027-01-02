@@ -8,12 +8,12 @@
 
 > **2026-12-30 架构加固与业务精简总览**
 > - **已移除模块**：管理员图库（`/admin/gallery-images`）、配置组（`/config-groups*`）、Web Push / Webhook / 只读事件接口（`/parent/delivery*`、`/api/events`、`public/parent-push.js`）、多孩轮值（`/tasks/rotation`）、AI 任务草稿（`/parent/task-drafts`、`/tasks/batch`）、打印清单图与日程表绘图（`print-checklist-image`、`schedule-image`）、家庭合作目标（`family_goals`）、今日批量免扣（`/tasks/daily-exemptions`）、冻结积分与补救状态机（`/feedback-events/:id/remedy`、`/task-required-penalties/:ledgerId/remedy`）、旧逐轮/指定日期任务集与待决定流程（`/task-set-settlements/:id/resolve`）、昨日回顾 HTTP 423 写拦截与强制倒计时、兼容冗余接口 `/dashboard/child-summary`。
-> - **前端模块化**：`src/ParentApp.tsx` 拆分为 `src/parent/{shared,TodayPanels,FamilyPanels,RulesPanels,ReportsPanels,SettingsPanels}.tsx`；`EmojiSelect` 改为使用 `src/lib/emojiData.ts`（34 KB 精简目录）；`ChildApp` 隔离 `DeadlineCountdown` 消除每秒全局重渲染，日程编辑改为纯文本 `<textarea>`；`App.tsx` 增加全局 `AppErrorBoundary`。
+> - **前端模块化**：`src/ParentApp.tsx` 拆分为 `src/parent/{shared,TodayPanels,FamilyPanels,RulesPanels,ReportsPanels,SettingsPanels}.tsx`；`EmojiSelect` 改为使用 `src/lib/emojiData.ts`（34 KB 精简目录）；`ChildApp` 隔离 `DeadlineCountdown` 消除每秒全局重渲染；`App.tsx` 增加全局 `AppErrorBoundary`。
 > - **后端模块化与安全加固**：抽出 `server/api/lib/{security,task-sets,config-port,reports}.js`；`sessions.token` 存 SHA-256 哈希；密码最低 6 位且恒定时间比对；支持 `DATA_ENCRYPTION_KEY` AES-256-GCM 加密 AI API Key；强化 SSRF 防护与 `TRUST_PROXY` 限流校验；`domain.ts` 通过 `scripts/sync-domain.mjs` 单源生成 `domain.js`。
 
 ## UI 体验设计
 
-- 功能说明：三个角色应用共用响应式导航 Shell；桌面宽屏使用侧栏、平板使用图标轨道、手机使用底部导航。家长端分为今日、家庭、规则、报告、设置；管理员端分为总览、账号、系统、日志（已移除图库）；孩子端保留今日、奖励、仓库、日程四个直接入口。
+- 功能说明：三个角色应用共用响应式导航 Shell；桌面宽屏使用侧栏、平板使用图标轨道、手机使用底部导航。家长端分为今日、家庭、规则、报告、设置；管理员端分为总览、账号、系统、日志（已移除图库）；孩子端保留今日、奖励、伙伴和仓库，停用伙伴时只显示三个入口。
 - P0：`src/components/Shell.tsx`、`src/styles.css`、`src/ParentApp.tsx`、`src/parent/*`、`src/ChildApp.tsx`、`src/AdminApp.tsx`
 - 修改注意事项：孩子仓库按需加载；家长 AI 草稿只在设置页初始化，不被轮询覆盖；移动端底部导航为内容预留安全区；规则页默认展示现有启用配置，新增表单按需展开；首屏仅加载待办所需数据，规则与设置进入对应工作区时按需加载。
 - 最近更新时间：2026-12-30
@@ -124,7 +124,7 @@
 
 ## 10. 孩子端任务、积分、昨日回顾与固定卡片
 
-- 功能说明：孩子查看今日任务、提交任务、查看积分、固定任务或奖励卡片、查看 AI 问候、切换日程表显示、使用逐项打卡和标题朗读；昨日表现回顾改为**非阻塞可选提醒**，打开即可直接点击“知道了”签收，不再拦截提交/兑换操作（无 HTTP 423、无倒计时）。
+- 功能说明：孩子查看今日任务、提交任务、查看积分、固定任务或奖励卡片、查看 AI 问候、按状态筛选、使用逐项打卡和标题朗读；昨日表现回顾改为**非阻塞可选提醒**，打开即可直接点击“知道了”签收，不再拦截提交/兑换操作（无 HTTP 423、无倒计时）。
 - 用户入口：孩子登录后的首页、积分账本弹层、固定按钮。
 - P0：`src/ChildApp.tsx`、`server/api/routes/child.js`、`server/api/router.mjs`、`server/api/routes/shared.js`
 - P1：`server/api/utils.js`、`src/types/api.ts`、`src/components/Shell.tsx`、`src/components/LedgerModal.tsx`
@@ -166,16 +166,9 @@
 - 修改注意事项：配置 `DATA_ENCRYPTION_KEY` 时文本与图片 API Key 在数据库内以 AES-256-GCM 密文存储；所有对外请求执行 SSRF 校验（`assertPublicUrl`）；隐私版本变更即时失效旧租约；scheduler 定时恢复 pending/过期 processing 的文本队列与 `ai_cartoon_report_jobs`。
 - 最近更新时间：2026-12-30
 
-## 14. 孩子日程表（纯文本模板）
+## 14. 日程表已移除
 
-- 功能说明：孩子编辑每日日程表模板（时段增删、纯文本计划说明、任务拖入/移除），家长可查看与打印日程表（已移除 `contentEditable` 富文本与日程表 AI 绘图）。
-- 用户入口：孩子端“日程”标签、任务墙“日程表显示”开关、家长报告页“打印日程表”。
-- P0：`src/ChildApp.tsx`、`src/parent/ReportsPanels.tsx`、`server/api/routes/child.js`、`server/api/routes/parent.js`
-- P1：`server/api/lib/reports.js`、`server/api/utils.js`、`src/types/api.ts`
-- P2：`migrations/0023_child_schedule.sql`、`migrations/0025_child_schedule_plan_html.sql`、`tests/api.test.ts`
-- 相关接口：`GET/PUT /api/child-schedule`、`GET /api/children/:id/schedule-print`
-- 修改注意事项：`child_schedule_slots.plan_html` 复用现有列存储清洗后的纯文本（保留换行，去除任何 HTML 标签），前端使用普通 `<textarea>` 编辑，打印时严格 HTML 转义。
-- 最近更新时间：2026-12-30
+迁移 0051 删除时段、任务关联、历史绘图任务与专用提示词。保留旧版迁移。升级前备份整个 SQLite 数据库。集中检查日期、任务周期、截止时间、打印清单独立保留。升级与回退验证见 tests/migration.test.ts。
 
 ## 15. JSON 配置备份导出、覆盖导入与清空
 
@@ -208,12 +201,12 @@
 - 并发 P0：`server/sqlite-db.mjs`、对应业务路由、`server/api/utils.js`；事务所属隔离与 `BEGIN IMMEDIATE`，读取检查和状态转换同事务，通知仅由成功转换者写入。P2：`tests/business-hardening.test.ts`、`tests/helpers/concurrent-request.mjs` 验证真实独立进程竞争。
 - 归档：分家庭/孩子/业务月小批原子归档，事实保存可核实收入和日期；可变业务依赖保留。`historicalActivityIncomplete` 说明旧数据缺失，不能用月净额估计收入。P2：0039–0041 迁移和 `tests/migration.test.ts`。
 - AI：scheduled 批次事务与补漏；`queue` / `cartoon-queue` 令牌保护结果、缓存、失败和重试；家庭/孩子有效性在入队、执行及提交检查；提供商请求置于事务外。P2：`tests/ai-recovery.test.ts`。
-- UI：当前工作区重试并保留旧数据；日程读取失败禁止保存；AI 草稿不被加载覆盖。
+- UI：当前工作区重试并保留旧数据；AI 草稿不被加载覆盖。
 
 ## 17. 成长伙伴、两轮检查与补报
 
-- P0 入口为孩子今日、伙伴和家长今日。界面见 src/Growth.tsx、src/growth.css、src/ChildApp.tsx、src/ParentApp.tsx、src/parent/TodayPanels.tsx。
-- 服务端见 server/api/growth.js、router.mjs 和 routes/{child,parent,shared}.js。GET /api/growth 查看，POST /api/growth 提交动作，家长附 child 查询参数。孩子首页复用 dashboard 的日期、请假和任务。先应用 migrations/0050_growth.sql。
+- P0 入口为孩子今日、伙伴和家长今日、家庭、报告。家长按孩子设置打卡、分组和伙伴，首页只显示待核实项，报告查看统计。另见 src/parent/FamilyPanels.tsx。界面见 src/Growth.tsx、src/growth.css、src/ChildApp.tsx、src/ParentApp.tsx、src/parent/TodayPanels.tsx。
+- 服务端见 server/api/growth.js、router.mjs 和 routes/{child,parent,shared}.js。GET /api/growth 查看，POST /api/growth 提交动作，家长附 child 查询参数。孩子首页复用 dashboard 的日期、请假和任务。先应用至 migrations/0051_retire_schedule.sql。
 - 检查标记独立于真实提交，必做按 required_count 展开。补报仅限日任务，原周期归属和实际申请时间分别保留。通过 /task-submissions 及原审核路由处理，保留原审核、任务集与净扣分冲回。要求补充时禁止直接通过。
 - growth_profiles 按家庭及孩子存安排、近期打卡和伙伴物品。growth_events 独立记录收入和购买，按事件去重，任务经验在审批事务内记入提交时伙伴。growth_submissions 保留归属日期、申请详情和伙伴，growth_queries 保留待补充内容。家庭积分仍仅查 point_ledger。
 - 回归见 tests/growth.test.ts、tests/migration.test.ts、tests/dashboard-benchmark.test.ts。提醒仅限页面运行且浏览器允许，AI 复用已有问候缓存。
@@ -224,3 +217,10 @@
 - 家长安排支持 pauseGuide、pauseMakeup，伙伴和设备提醒单独配置。进化纪念从成长流水首次跨级日期计算。随行装扮归各伙伴，库存和收益上限归孩子。回顾排除已撤回、已冲正项目，复盘通过 source 关联原始事项，异议处理不计改进奖励。
 - 成长报告只按可核实的记录计算。缺失日期、请假、未确认提醒与未匹配原因分开显示。旧记录无关联时不能推算相同原因。切换账号时按身份重建页面。
 - 伙伴形象由 src/Growth.tsx 的 Buddy 按物种和等级选取 src/assets/pets/{物种英文名}-{阶段起始等级}.png。阶段起点为 1、6、16、31、51、81，须与 server/api/growth.js 相册里程碑同步。纪念回放用历史等级，未领养默认幼年期，图片失败显示动物表情。
+
+
+### 伙伴食物与任务墙
+
+- 成就墙在仓库，心愿在奖励，紧凑清单从任务墙打开。目标和补报在今日更多。停用伙伴后仍可在更多中复盘。
+- server/api/growth.js 中的 approvedGrowth 按提交归属日的 task 事件累计第 1、3、5 项。达标和自主周奖励随首次事件发放，库存随审核事务保存。feed 事件和每日次数按孩子计算，不共用抚摸事件。家庭积分独立。
+- server/api/routes/shared.js 提供家长待核实计数，详情按需加载。tests/growth.test.ts、tests/growth-browser.py 覆盖喂食和多端流程。

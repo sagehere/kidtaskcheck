@@ -4,7 +4,7 @@
 
 ## 项目简介
 
-这是一个 Docker-first 的家庭儿童任务打卡应用。管理员创建家长账号并管理系统配置；家长维护孩子、任务、任务集、奖励、成就、反馈模板、AI 服务和报表；孩子提交任务、兑换奖励、管理日程和查看积分与通知。
+这是一个 Docker-first 的家庭儿童任务打卡应用。管理员创建家长账号并管理系统配置；家长维护孩子、任务、任务集、奖励、成就、反馈模板、AI 服务和报表；孩子提交任务、兑换奖励、照料伙伴和查看积分与通知。
 
 本仓库当前没有旧的托管平台部署路径，生产形态以 Node.js HTTP 服务、React 静态资源、SQLite 数据库和 Docker 镜像为中心。
 
@@ -24,7 +24,7 @@
 - `src/App.tsx`：登录、全局 `AppErrorBoundary`、角色识别和角色应用懒加载
 - `src/AdminApp.tsx`：管理员后台（总览、账号、系统、日志）
 - `src/ParentApp.tsx` + `src/parent/*`：家长工作台协调层与五个功能子模块（`TodayPanels`、`FamilyPanels`、`RulesPanels`、`ReportsPanels`、`SettingsPanels`、`shared`）
-- `src/ChildApp.tsx`：孩子端任务、奖励、积分、仓库与纯文本日程编辑器
+- `src/ChildApp.tsx`：孩子端任务、奖励、积分、仓库与成长伙伴
 - `src/components`：Shell、站内通知中心、请假面板、通用 UI 和 Emoji 选择器
 - `src/api/client.ts`：浏览器 API 请求封装（含 30 秒超时与统一错误解析）
 - `src/types/api.ts`：前后端共享类型
@@ -36,7 +36,7 @@
 - `server/api/utils.js`：数据库 helper、鉴权、校验、通知、账本、schema ensure 等
 - `server/api/ai`：AI provider、prompt、cache、文本队列、漫画报告图片队列和定时刷新
 - `server/scheduler.mjs` / `server/scheduler-tick.mjs`：独立/内置定时刷新进程与共享 tick
-- `migrations`：SQLite schema 迁移（最新至 `0049_business_simplification.sql`）
+- `migrations`：SQLite schema 迁移（最新至 `0051_retire_schedule.sql`）
 - `tests`：Vitest 测试（含安全加固、双时区、并发竞争、迁移与恢复演练）
 - `docs/ai`：AI 维护索引和 AI 修改日志
 
@@ -69,7 +69,7 @@ PowerShell 启用内置调度时，先设置 `$env:ENABLE_BUILTIN_SCHEDULER="tru
 - 任务审核与任务集：孩子提交任务，家长审核后**立即**写入基础任务积分并通知；任务集不再延迟扣留基础分，而是在每日/每周/每月周期内集齐全部成员后一次性发放额外奖励积分（`bonus_points`，账本 `source_type = 'task_set'`）；审核必须幂等，完成程度任务必须选择已配置档位。
 - 奖励兑换与隔离：孩子兑换时立即扣分；家长核销、取消或退款按账本实际扣分语义结算；奖励、任务和成就的跨家庭查询必须在 SQL 层以 `parent_id` 隔离。
 - 反馈与必做扣分：表扬/批评与必做未达标扣分均**直接生效**（已移除冻结积分与补救状态机），撤回或晚审达标时退回实际扣分并保留审计语义；余额永远由 `point_ledger` 聚合，不维护可漂移的余额字段。
-- 站内通知与回顾：系统仅保留站内通知中心（无 Web Push、无 Webhook、无外部事件接口）；孩子端昨日回顾为非阻塞提醒，不再设置 HTTP 423 写拦截或强制阅读倒计时；日程计划为纯文本。
+- 站内通知与回顾：系统仅保留站内通知中心（无 Web Push、无 Webhook、无外部事件接口）；孩子端昨日回顾为非阻塞提醒，不再设置 HTTP 423 写拦截或强制阅读倒计时。
 - AI 与报表：仅保留文本 AI（每日寄语、周/月报评语）和周/月报漫画绘图（`ai_cartoon_report_jobs`），由持久队列与 scheduler 恢复驱动；前端只读缓存/任务状态。
 - 配置备份：家长设置页仅保留 JSON 备份导出、事务覆盖导入和一键清空当前配置。
 - 维护：启动与每个 scheduler tick 都检查 24 小时维护闸门；归档只清理已终态历史，不能破坏账本、软删除和用户可见缓存。

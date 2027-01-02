@@ -4,62 +4,44 @@ import "./growth.css";
 
 const post = (data: any, path = "/growth") => api(path, { method: "POST", body: JSON.stringify(data) });
 const scenes = ["温馨小屋", "森林树屋", "海边小屋", "云端城堡", "冰雪世界", "星空基地", "梦幻王国"];
-const animals = ["猫", "狗", "兔", "狐", "熊猫", "龙"];
-const colors = ["#eeaa68", "#b38460", "#f3b6c5", "#e57948", "#53637a", "#50bfa7"];
+const artwork = import.meta.glob<string>("./assets/pets/*.png", { eager: true, import: "default" });
+const stages = ["幼年期", "成长期", "少年期", "成熟期", "幻想期", "传奇期"];
+const levels = [1, 6, 16, 31, 51, 81];
+const stageFor = (level = 1) => levels.slice(1).filter((start) => level >= start).length;
+// Head positions in the square display area, in percent, from baby to legendary.
+const species = {
+  猫: { file: "cat", heads: [[62, 21], [45, 36], [39, 33], [71, 16], [76, 22], [82, 27]] },
+  狗: { file: "dog", heads: [[50, 9], [63, 8], [71, 8], [70, 8], [69, 14], [70, 19]] },
+  兔: { file: "rabbit", heads: [[54, 21], [71, 20], [76, 19], [63, 24], [75, 22], [76, 28]] },
+  狐: { file: "fox", heads: [[61, 22], [67, 21], [78, 18], [80, 20], [80, 25], [77, 28]] },
+  熊猫: { file: "panda", heads: [[49, 19], [43, 26], [53, 10], [38, 12], [50, 17], [54, 28]] },
+  龙: { file: "dragon", heads: [[64, 16], [72, 19], [71, 19], [72, 18], [75, 20], [79, 22]] },
+};
+const fallback = { 猫: "🐱", 狗: "🐶", 兔: "🐰", 狐: "🦊", 熊猫: "🐼", 龙: "🐲" };
+const animals = Object.keys(species) as (keyof typeof species)[];
 const sceneOrder = ["早晨", "在校", "回家", "学习", "运动", "其他", "晚间"];
-function Buddy({ g, kind = g.active }: { g: any; kind?: string }) {
-  const index = animals.indexOf(kind),
-    pet = g.pets.find((x: any) => x.id === kind);
-  const color =
-      ({ 冰雪: "#7bbadf", 星空: "#8562b5", 雷电: "#edb038", 火焰: "#dc6244" } as Record<string, string>)[
-        pet?.path
-      ] || colors[index],
-    stage = [6, 16, 31, 51, 81].filter((x) => pet?.level >= x).length;
-  const hat = g.wear.头饰;
+function Buddy({ g, kind = g.active, level }: { g: any; kind?: keyof typeof species; level?: number }) {
+  const pet = g.pets.find((x: any) => x.id === kind);
+  const stage = stageFor(level ?? pet?.level);
+  const { file, heads } = species[kind];
+  const [left, top] = heads[stage];
+  const src = artwork[`./assets/pets/${file}-${levels[stage]}.png`];
+  const label = `${kind}伙伴 · ${stages[stage]}`;
+  const [failed, setFailed] = useState("");
+  const hat = (kind === g.active ? g.wear : pet?.wear)?.头饰;
   return (
-    <svg
-      role="img"
-      aria-label={kind + "伙伴"}
-      className={g.settings.still ? "buddy still" : "buddy"}
-      viewBox="0 0 160 150"
-    >
-      <ellipse cx="80" cy="139" rx="49" ry="7" fill="#285445" opacity=".12" />
-      {stage >= 2 && <path fill="#83b6ea" d="M80 120 Q4 144 4 68 L80 109 156 68 Q156 144 80 120" />}
-      <g fill={color}>
-        {[0, 1].map((i) => (
-          <g key={i} transform={i ? "translate(160 0) scale(-1 1)" : ""}>
-            {index === 2 ? (
-              <ellipse cx="53" cy="39" rx="13" ry="38" transform="rotate(-19 53 39)" />
-            ) : index === 4 ? (
-              <circle cx="37" cy="44" r="20" />
-            ) : index === 1 ? (
-              <ellipse cx="30" cy="69" rx="17" ry="36" />
-            ) : (
-              <path d="M28 64 Q20 1 41 23 L70 46" />
-            )}
-            {index === 5 && <path fill="#ffcb5b" d="M59 45 L47 11 73 38" />}
-          </g>
-        ))}
-        <rect x="43" y="85" width="74" height="54" rx="25" />
-        <ellipse cx="80" cy="120" rx="22" ry="17" fill="ivory" />
-        <rect x="24" y="34" width="112" height="80" rx="39" fill={index === 4 ? "white" : color} />
-      </g>
-      {[53, 107].map((x) => (
-        <g key={x}>
-          {index === 4 && <ellipse cx={x} cy="75" rx="16" ry="19" fill="#53637a" />}
-          <ellipse cx={x} cy="74" rx="6" ry="9" fill="#253944" />
-          <circle cx={x + 2} cy="71" r="2" fill="white" />
-          <ellipse cx={x} cy="89" rx="8" ry="4" fill="#ef897a" />
-        </g>
-      ))}
-      <path d="M71 86 Q80 96 89 86" stroke="#253944" strokeWidth="3" fill="none" strokeLinecap="round" />
-      <text x="80" y="43" fontSize="31" textAnchor="middle">
-        {hat === "龙角星冠" ? "👑" : hat === "花环" ? "🌸" : hat ? "🎩" : stage >= 3 ? "👑" : ""}
-      </text>
-      <text x="80" y="132" textAnchor="middle" fill="#975d0a">
-        {pet?.path || "★".repeat(stage)}
-      </text>
-    </svg>
+    <span className={g.settings.still ? "buddy still" : "buddy"}>
+      {failed === src ? (
+        <span className="buddy-fallback" role="img" aria-label={label}>{fallback[kind]}</span>
+      ) : (
+        <img key={src} src={src} alt={label} onError={() => setFailed(src)} />
+      )}
+      {hat && (
+        <span className="buddy-hat" style={{ left: left + "%", top: top + "%" }} aria-label={hat} role="img">
+          {hat === "龙角星冠" ? "👑" : hat === "花环" ? "🌸" : "🎩"}
+        </span>
+      )}
+    </span>
   );
 }
 function History({ g }: { g: any }) {
@@ -101,7 +83,7 @@ function House({ g, act }: { g: any; act: any }) {
               </span>
             </div>
             <h2>
-              {pet.name} · Lv.{pet.level}
+              {pet.name} · Lv.{pet.level} · {stages[stageFor(pet.level)]}{pet.path && " · " + pet.path}
             </h2>
             <p>
               经验 {pet.xp} {pet.level < 100 && " / " + 4 * pet.level ** 2}　亲密 {pet.bond}　星星币 {g.coins}
@@ -136,9 +118,9 @@ function House({ g, act }: { g: any; act: any }) {
             ))}
             {replay > 0 && (
               <div className="habitat">
-                <Buddy g={{ ...g, pets: [{ ...pet, level: replay }] }} />
+                <Buddy g={g} level={replay} />
                 <p>
-                  {pet.name} · Lv.{replay}
+                  {pet.name} · Lv.{replay} · {stages[stageFor(replay)]}
                 </p>
                 <button onClick={() => showReplay(0)}>收起纪念</button>
               </div>
@@ -578,7 +560,7 @@ export function Growth({ dash, house, openHouse, reload }: any) {
         {house && g.settings.minutes > 0 && d.played >= g.settings.minutes ? (
           <p>今天的互动时间到了，明天见！仍可去今日打卡。</p>
         ) : house ? (
-          <House g={g} act={act} />
+          <House key={g.active} g={g} act={act} />
         ) : (
           <>
             <div className="grow-line">

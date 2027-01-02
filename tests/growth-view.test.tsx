@@ -76,3 +76,15 @@ it("E04 counts the same cause only and excludes unresolved losses", () => {
   expect(html).toContain("1/2（50%）");
   expect(html).toContain("未匹配原因 1 项");
 });
+
+it("shows the correct companion artwork on both sides of every evolution threshold", () => {
+  const levels = [1, 6, 16, 31, 51, 81, 101];
+  for (const [id, file] of Object.entries({ 猫: "cat", 狗: "dog", 兔: "rabbit", 狐: "fox", 熊猫: "panda", 龙: "dragon" })) {
+    for (const [i, start] of levels.slice(0, -1).entries()) {
+      for (const level of [start, levels[i + 1] - 1]) {
+        const html = render({ active: id, pets: [{ id, name: "伙伴", level }], wear: {} });
+        expect(html).toContain(`/pets/${file}-${start}.png`);
+      }
+    }
+  }
+});

@@ -223,3 +223,4 @@
 - 逐项证据见 docs/GROWTH_ACCEPTANCE.md。新增 tests/growth-view.test.tsx 与 tests/growth-browser.py，后者使用 tests/helpers/audit-ui-server.mjs 的隔离 GROWTH_AUDIT 模式。
 - 家长安排支持 pauseGuide、pauseMakeup，伙伴和设备提醒单独配置。进化纪念从成长流水首次跨级日期计算。随行装扮归各伙伴，库存和收益上限归孩子。回顾排除已撤回、已冲正项目，复盘通过 source 关联原始事项，异议处理不计改进奖励。
 - 成长报告只按可核实的记录计算。缺失日期、请假、未确认提醒与未匹配原因分开显示。旧记录无关联时不能推算相同原因。切换账号时按身份重建页面。
+- 伙伴形象由 src/Growth.tsx 的 Buddy 按物种和等级选取 src/assets/pets/{物种英文名}-{阶段起始等级}.png。阶段起点为 1、6、16、31、51、81，须与 server/api/growth.js 相册里程碑同步。纪念回放用历史等级，未领养默认幼年期，图片失败显示动物表情。
